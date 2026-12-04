@@ -5,7 +5,623 @@
     <link>https://www.gilesthomas.com/</link>
     <description>Giles' blog</description>
     <language>en</language>
-    <lastBuildDate>Fri, 04 Dec 2026 16:44:42 +0000</lastBuildDate>
+    <lastBuildDate>Fri, 04 Dec 2026 23:43:34 +0000</lastBuildDate>
+    <item>
+      <title>The GradScaler implosion: how filtered-out NaN gradients became NaN weights</title>
+      <link>https://www.gilesthomas.com/2026/12/gradscaler-implosion-nans-from-filtered-nans</link>
+      <description>&lt;p&gt;I noticed something odd when I was training some models the other day -- something
+that went against my understanding of how PyTorch's Automatic Mixed Precision (AMP)
+training tools worked.  In particular, I believed that the &lt;a href="https://docs.pytorch.org/docs/2.15/amp.html#torch.cuda.amp.GradScaler"&gt;&lt;code&gt;GradScaler&lt;/code&gt;&lt;/a&gt;
+class filtered out non-finite gradients -- that was based on this comment in the
+&lt;a href="https://docs.pytorch.org/tutorials/recipes/recipes/amp_recipe.html"&gt;AMP recipe page&lt;/a&gt;:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="c1"&gt;# ``scaler.step()`` first unscales the gradients of the optimizer&amp;#39;s assigned parameters.&lt;/span&gt;
+&lt;span class="c1"&gt;# If these gradients do not contain ``inf``s or ``NaN``s, optimizer.step() is then called,&lt;/span&gt;
+&lt;span class="c1"&gt;# otherwise, optimizer.step() is skipped.&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;However, I was finding that the weights of a model I was training were all being set
+to NaNs, and while I could see ways that could happen even with finite gradients,
+none of those appeared to be happening.&lt;/p&gt;
+
+&lt;p&gt;Understanding your tools properly is an essential part of engineering, so I decided
+to dig in and find out what was happening -- in particular, what I was misunderstanding
+about what was going on.  This post has the details, but so as not to bury the lede,
+while the &lt;code&gt;GradScaler&lt;/code&gt; does not let non-finite gradients through, that's more a side-effect
+of its real purpose -- and if it gets into a sufficiently degenerate state, it will actually
+filter non-finite gradients, but respond to good, finite ones by trashing your weights!&lt;/p&gt;
+
+&lt;p&gt;The good news is that it's only likely to do this if your model is in such a messed up state
+that your training run is probably doomed anyway.  I don't think it can reasonably be called a bug,
+as a well-designed training run should have errored out before it kicks in.&lt;/p&gt;
+
+&lt;p&gt;Here's how it works.&lt;/p&gt;
+&lt;h3 id="the-problem"&gt;The problem&lt;/h3&gt;
+
+&lt;p&gt;I was training a weight-tied model as part of my &lt;a href="/2026/11/yak-shaving"&gt;yak-shaving&lt;/a&gt;
+trajectory towards exploring the &lt;a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens"&gt;logit lens&lt;/a&gt;.
+Weight-tied models are fiddly to train -- you need to get your hyperparameters and the like
+just right, or they head off into infinite loss territory.  But I'd spotted that
+the weights -- not just the loss -- in the last checkpoint for one of my failed training runs were all NaNs.&lt;/p&gt;
+
+&lt;p&gt;Now, I was using AMP, which -- as I said -- I believed would be filtering out non-finite
+gradients, so I was initially quite surprised by that.  I was sometimes getting NaN for my loss, which
+would have led to NaN gradients, but those would have never been applied to the weights; only
+the finite gradients would.
+How could finite updates to finite
+weights make them non-finite?&lt;/p&gt;
+
+&lt;p&gt;Only one possibility came to mind: a non-finite value can wind up in
+a float because it overflowed.  So you can imagine (slightly handwavily) that the training run might wind up
+in a regime where it kept bumping weights up using finite gradients, step after step, and eventually they would all overflow.&lt;/p&gt;
+
+&lt;p&gt;As a mechanism, it seemed plausible, so I decided to see if it was happening.
+I added a new optional training parameter, &lt;code&gt;log_model_norms&lt;/code&gt;, and if it was set,
+in rank zero just after &lt;a href="https://github.com/gpjt/ddp-base-model-from-scratch/blob/41ed23b8887e137789c9af05f10b86744b226d6d/ddp_train.py#L490"&gt;the code&lt;/a&gt;
+to step the optimiser and the learning rate scheduler, we'd log the current model norms to a JSONL file:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;        &lt;span class="k"&gt;if&lt;/span&gt; &lt;span class="n"&gt;log_model_norms&lt;/span&gt; &lt;span class="ow"&gt;and&lt;/span&gt; &lt;span class="n"&gt;rank&lt;/span&gt; &lt;span class="o"&gt;==&lt;/span&gt; &lt;span class="mi"&gt;0&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+            &lt;span class="k"&gt;with&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;no_grad&lt;/span&gt;&lt;span class="p"&gt;():&lt;/span&gt;
+                &lt;span class="n"&gt;norms&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="n"&gt;name&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;p&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;norm&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;item&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt; &lt;span class="k"&gt;for&lt;/span&gt; &lt;span class="n"&gt;name&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;p&lt;/span&gt; &lt;span class="ow"&gt;in&lt;/span&gt; &lt;span class="n"&gt;model&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;named_parameters&lt;/span&gt;&lt;span class="p"&gt;()}&lt;/span&gt;
+                &lt;span class="k"&gt;with&lt;/span&gt; &lt;span class="nb"&gt;open&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;run_dir&lt;/span&gt; &lt;span class="o"&gt;/&lt;/span&gt; &lt;span class="s2"&gt;&amp;quot;model-norms.jsonl&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s2"&gt;&amp;quot;a&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt; &lt;span class="k"&gt;as&lt;/span&gt; &lt;span class="n"&gt;f&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+                    &lt;span class="n"&gt;json&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;dump&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;
+                        &lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;global_step&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;global_step&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s2"&gt;&amp;quot;norms&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;norms&lt;/span&gt;&lt;span class="p"&gt;},&lt;/span&gt;
+                        &lt;span class="n"&gt;f&lt;/span&gt;
+                    &lt;span class="p"&gt;)&lt;/span&gt;
+                    &lt;span class="n"&gt;f&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;write&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;&lt;/span&gt;&lt;span class="se"&gt;\n&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;So: we'd log the L2 norm for each named parameter in the model.  A named parameter in this
+sense is a parameter tensor: an unbiased linear layer would have just one, the weights matrix,
+while a biased one would have two, one for the weights and one for the biases.  The L2 norm of
+a set of numbers is the square root of the sum of their squares, so it is a good proxy
+for the size of the numbers that make up each tensor.&lt;/p&gt;
+
+&lt;p&gt;With that, I kicked off another training run, ran it until it diverged, then
+asked Claude for &lt;a href="https://github.com/gpjt/ddp-base-model-from-scratch/blob/1c850909846d222dffe71e429237cee5042c5bfc/plot_model_norms.py"&gt;some charting code&lt;/a&gt;
+to plot the norms over time for everything, treating their
+initial values as 100 so that they all worked in the same chart.&lt;/p&gt;
+
+&lt;p&gt;Here's what happened:&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/model-norms.png" alt="Norms stabilise but then flip to NaN at global step 17,186" title="Norms stabilise but then flip to NaN at global step 17,186" /&gt;&lt;/p&gt;
+
+&lt;p&gt;So that was entirely different to what I'd expected!  All of the norms grew steadily but
+appeared to be settling down, but then it looked like they all blipped up to NaN on the same step.
+I checked the raw numbers to be sure -- and indeed, prior to step 17,186, the norms
+were finite, and then they all switched over to NaN in one go.&lt;/p&gt;
+
+&lt;p&gt;How could that happen if non-finite gradients were being filtered out by the
+&lt;code&gt;GradScaler&lt;/code&gt;?  The answer lies in what the scaler is actually doing under the hood.&lt;/p&gt;
+
+&lt;h3 id="how-the-gradscaler-works"&gt;How the &lt;code&gt;GradScaler&lt;/code&gt; works&lt;/h3&gt;
+
+&lt;p&gt;Up until this point I'd been treating the &lt;code&gt;GradScaler&lt;/code&gt; pretty much as a black box.
+By following the &lt;a href="https://docs.pytorch.org/tutorials/recipes/recipes/amp_recipe.html"&gt;recipe&lt;/a&gt;,
+I knew that in order to use AMP, you would change a training step like this:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;    &lt;span class="n"&gt;logits&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;model&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;inputs&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+    &lt;span class="n"&gt;loss&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;nn&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;functional&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;cross_entropy&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;
+        &lt;span class="n"&gt;logits&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;flatten&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mi"&gt;0&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="n"&gt;targets&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;flatten&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+    &lt;span class="p"&gt;)&lt;/span&gt;
+    &lt;span class="n"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;backward&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+    &lt;span class="n"&gt;optimizer&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;step&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;...to this:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="n"&gt;scaler&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;amp&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;GradScaler&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+
+    &lt;span class="c1"&gt;# ...into the training loop&lt;/span&gt;
+
+    &lt;span class="k"&gt;with&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;amp&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;autocast&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;device_type&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;device&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;type&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;dtype&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float16&lt;/span&gt;&lt;span class="p"&gt;):&lt;/span&gt;
+        &lt;span class="n"&gt;logits&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;model&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;inputs&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+        &lt;span class="n"&gt;loss&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;nn&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;functional&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;cross_entropy&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;
+            &lt;span class="n"&gt;logits&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;flatten&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mi"&gt;0&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="n"&gt;targets&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;flatten&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+        &lt;span class="p"&gt;)&lt;/span&gt;
+    &lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;scale&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;loss&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;backward&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+    &lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;step&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;optimizer&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+    &lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;update&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;The &lt;code&gt;torch.amp.autocast&lt;/code&gt; context manager would do calculations in 16-bit floating
+point in cases where that would be relatively harmless, and in 32-bit if needed -- and the
+&lt;code&gt;scaler&lt;/code&gt; would... do something to make that work smoothly.  I'd not really dug into
+what.   That felt like a gap!&lt;/p&gt;
+
+&lt;p&gt;Unfortunately the PyTorch docs are very light on what happens.  There's the
+recipe I linked to above,
+which just says how to use it, and the
+&lt;a href="https://docs.pytorch.org/docs/2.15/amp.html#torch.cuda.amp.GradScaler"&gt;API docs for the &lt;code&gt;GradScaler&lt;/code&gt; itself&lt;/a&gt;,
+which just define the signature of the constructors for two deprecated versions of it,
+both of which look like this:&lt;/p&gt;
+
+&lt;blockquote&gt;
+  &lt;p&gt;&lt;code&gt;class torch.cuda.amp.GradScaler(init_scale=65536.0, growth_factor=2.0, backoff_factor=0.5, growth_interval=2000, enabled=True)&lt;/code&gt;&lt;/p&gt;
+  
+  &lt;p&gt;See &lt;code&gt;torch.amp.GradScaler&lt;/code&gt;. &lt;code&gt;torch.cuda.amp.GradScaler(args...)&lt;/code&gt; is deprecated. Please use &lt;code&gt;torch.amp.GradScaler("cuda", args...)&lt;/code&gt; instead.&lt;/p&gt;
+&lt;/blockquote&gt;
+
+&lt;p&gt;The text &lt;code&gt;torch.amp.GradScaler&lt;/code&gt; is not a link, and as far as I've been able to discover
+with copious searching, there &lt;em&gt;is&lt;/em&gt; no docs page to see for it.&lt;/p&gt;
+
+&lt;p&gt;So I had to look elsewhere, and I found two pages on ApX Machine Learning that were invaluable:&lt;/p&gt;
+
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="https://apxml.com/courses/how-to-build-a-large-language-model/chapter-20-mixed-precision-training-techniques/challenges-fp16-training"&gt;Challenges with FP16 Training (Range Issues)&lt;/a&gt;&lt;/li&gt;
+&lt;li&gt;&lt;a href="https://apxml.com/courses/how-to-build-a-large-language-model/chapter-20-mixed-precision-training-techniques/loss-scaling-techniques"&gt;Loss Scaling Techniques&lt;/a&gt;&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;After reading through those, I had the idea of asking an agent to dig around for the PyTorch
+docs for the &lt;code&gt;torch.amp.GradScaler&lt;/code&gt;.  It also could not find them, but had the bright idea of checking the source --
+and &lt;a href="https://github.com/pytorch/pytorch/blob/31a77fc9c0a7c6fff15a1ff58c743f53b1a9d457/torch/amp/grad_scaler.py#L54"&gt;there&lt;/a&gt; we have
+a nice docstring that explains things for us; I guess something went wrong in whatever
+pipeline they use to generate the docs.&lt;/p&gt;
+
+&lt;p&gt;Let's try to summarise how it works, anyway.  What is gradient scaling and why do we do it?&lt;/p&gt;
+
+&lt;p&gt;What we're trying to do is train a model with 32-bit
+floating point (FP32) weights, but do some of our calculations in 16-bit FP16 so that we get better
+performance.  AMP does the FP16 calculations selectively, based on how important precision
+is for a particular operation, but for the purposes of this explanation, I'll just write as
+if all of the forward and backward pass happens in FP16.&lt;/p&gt;
+
+&lt;p&gt;The underlying issue is that FP16 has a smaller range than FP32.
+The &lt;a href="https://en.wikipedia.org/wiki/Half-precision_floating-point_format"&gt;Wikipedia page&lt;/a&gt;
+has lots of interesting details, but the relevant ones for our purposes are that
+FP16 can only handle numbers in the range from -65,504 to +65,504, and that there are similar
+issues in how small a number they can represent.  Asking NumPy for the differences:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="kn"&gt;import&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nn"&gt;numpy&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="k"&gt;as&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nn"&gt;np&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="n"&gt;info&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;np&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;finfo&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;np&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float16&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;max&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="mf"&gt;6.55e+04&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;min&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;-&lt;/span&gt;&lt;span class="mf"&gt;6.55e+04&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;smallest_normal&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="mf"&gt;6.104e-05&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;smallest_subnormal&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="mf"&gt;6e-08&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;(The smallest "normal" number is the smallest one the format can support without
+losing precision -- if we trade off precision for scaling down, then we get into "subnormal"
+numbers.)&lt;/p&gt;
+
+&lt;p&gt;Let's compare that to FP32:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="n"&gt;info&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;np&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;finfo&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;np&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float32&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;max&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="mf"&gt;3.4028235e+38&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;min&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;-&lt;/span&gt;&lt;span class="mf"&gt;3.4028235e+38&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;smallest_normal&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="mf"&gt;1.1754944e-38&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;info&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;smallest_subnormal&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="mf"&gt;1e-45&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;It has a much bigger range, and that mismatch can cause problems!  In FP16, small values
+that would be representable in FP32 can underflow to zero, and likewise large ones can
+overflow to infinity.&lt;/p&gt;
+
+&lt;p&gt;Now, for the forward
+pass, we're kind of on our own -- if we get an overflow, we'll get infinity in our results
+and therefore non-finite values in our loss, and likewise underflows will just get rounded to zeros.&lt;/p&gt;
+
+&lt;p&gt;But in deep networks, very small or very large gradients
+are not uncommon even for "sane" loss values -- the classic problems of vanishing or exploding
+gradients.  And the scaler can help with the backward pass that takes us from
+the loss to the gradients.&lt;/p&gt;
+
+&lt;p&gt;Let's say that normally we would
+have a loss of &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;&amp;#x02112;&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, so we would work out
+our gradient for a weight &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;w&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; like this:&lt;/p&gt;
+
+&lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="block"&gt;&lt;mrow&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mo&gt;&amp;#x0003D;&lt;/mo&gt;&lt;mfrac&gt;&lt;mrow&gt;&lt;mo&gt;&amp;#x02202;&lt;/mo&gt;&lt;mi&gt;&amp;#x02112;&lt;/mi&gt;&lt;/mrow&gt;&lt;mrow&gt;&lt;mo&gt;&amp;#x02202;&lt;/mo&gt;&lt;mi&gt;w&lt;/mi&gt;&lt;/mrow&gt;&lt;/mfrac&gt;&lt;/mrow&gt;&lt;/math&gt;
+
+&lt;p&gt;If there are numbers within the backward pass that works out the gradient that are
+represented in FP16, they might overflow or underflow.  Let's imagine that in a particular case,
+the gradients are small enough to underflow.&lt;/p&gt;
+
+&lt;p&gt;Now imagine that instead, we multiplied the loss by some scaling factor &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; before
+doing the partial derivative:&lt;/p&gt;
+
+&lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="block"&gt;&lt;mrow&gt;&lt;msup&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mi&gt;&amp;#x02032;&lt;/mi&gt;&lt;/msup&gt;&lt;mo&gt;&amp;#x0003D;&lt;/mo&gt;&lt;mfrac&gt;&lt;mrow&gt;&lt;mo&gt;&amp;#x02202;&lt;/mo&gt;&lt;/mrow&gt;&lt;mrow&gt;&lt;mo&gt;&amp;#x02202;&lt;/mo&gt;&lt;mi&gt;w&lt;/mi&gt;&lt;/mrow&gt;&lt;/mfrac&gt;&lt;mo stretchy="false"&gt;&amp;#x00028;&lt;/mo&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;mi&gt;&amp;#x000B7;&lt;/mi&gt;&lt;mi&gt;&amp;#x02112;&lt;/mi&gt;&lt;mo stretchy="false"&gt;&amp;#x00029;&lt;/mo&gt;&lt;/mrow&gt;&lt;/math&gt;
+
+&lt;p&gt;We'll imagine that &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; is large enough it bumps up the numbers in the backward pass enough
+so that there's now no underflow.  So we have a gradient --
+great! -- but it's the wrong one, &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;msup&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mi&gt;&amp;#x02032;&lt;/mi&gt;&lt;/msup&gt;&lt;/mrow&gt;&lt;/math&gt; rather than &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;.&lt;/p&gt;
+
+&lt;p&gt;However, because &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; is just a constant scaling factor and is not expressed in terms of
+the &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;w&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; on the bottom of the partial derivative, we can pull it out and rewrite that equation above as:&lt;/p&gt;
+
+&lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="block"&gt;&lt;mrow&gt;&lt;msup&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mi&gt;&amp;#x02032;&lt;/mi&gt;&lt;/msup&gt;&lt;mo&gt;&amp;#x0003D;&lt;/mo&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;mi&gt;&amp;#x000B7;&lt;/mi&gt;&lt;mfrac&gt;&lt;mrow&gt;&lt;mo&gt;&amp;#x02202;&lt;/mo&gt;&lt;mi&gt;&amp;#x02112;&lt;/mi&gt;&lt;/mrow&gt;&lt;mrow&gt;&lt;mo&gt;&amp;#x02202;&lt;/mo&gt;&lt;mi&gt;w&lt;/mi&gt;&lt;/mrow&gt;&lt;/mfrac&gt;&lt;/mrow&gt;&lt;/math&gt;
+
+&lt;p&gt;...which means that we can just substitute in from the first equation:&lt;/p&gt;
+
+&lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="block"&gt;&lt;mrow&gt;&lt;msup&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mi&gt;&amp;#x02032;&lt;/mi&gt;&lt;/msup&gt;&lt;mo&gt;&amp;#x0003D;&lt;/mo&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;mi&gt;&amp;#x000B7;&lt;/mi&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;
+
+&lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="block"&gt;&lt;mrow&gt;&lt;mi&gt;&amp;#x027F9;&lt;/mi&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mo&gt;&amp;#x0003D;&lt;/mo&gt;&lt;msup&gt;&lt;mi&gt;g&lt;/mi&gt;&lt;mi&gt;&amp;#x02032;&lt;/mi&gt;&lt;/msup&gt;&lt;mo&gt;&amp;#x0002F;&lt;/mo&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;
+
+&lt;p&gt;Or, to put it less mathematically -- if we scale up the loss by multiplying by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, then work out
+our gradients, and then divide them by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, we get the same results as we would without
+scaling.  But, with the right value for &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, we dodge the risk of underflowing during our
+backward pass.  Clearly, with &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;mo&gt;&amp;#x0003C;&lt;/mo&gt;&lt;mn&gt;1&lt;/mn&gt;&lt;/mrow&gt;&lt;/math&gt;, the same applies -- we'll scale the loss down and the resulting
+gradients up, so we can use that to try to avoid overflows.&lt;/p&gt;
+
+&lt;p&gt;This is exactly what the &lt;code&gt;GradScaler&lt;/code&gt; does.  You do your forward pass, and then call&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;scale&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;loss&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;backward&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;...to scale it by a scaling factor &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; and then do the backward pass.  It starts off with &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; set
+to some particular value --
+that &lt;code&gt;init_scale=65536.0&lt;/code&gt; in the docs above.  After the backward pass
+has worked out the gradients, you call the scaler's &lt;code&gt;step&lt;/code&gt; function:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;    &lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;step&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;optimizer&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;It checks for any NaN/infinite gradients, and:&lt;/p&gt;
+
+&lt;ul&gt;
+&lt;li&gt;If it finds any, it makes a note of that and skips
+the optimiser step (because the gradients it has are worthless).&lt;/li&gt;
+&lt;li&gt;If it doesn't, then it notes that, then scales the gradients down by dividing by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, and lets
+the optimiser do its thing.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;Then you call &lt;code&gt;update&lt;/code&gt;:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;    &lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;update&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;That checks the notes from the call to &lt;code&gt;step&lt;/code&gt;: if there were any NaN/infinite values, then it
+assumes that the scaling factor is too large, and reduces it
+by multiplying it by a constant -- that &lt;code&gt;backoff_factor=0.5&lt;/code&gt; in the docs.&lt;/p&gt;
+
+&lt;p&gt;Let's imagine that &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; starts too high; in each step we get an overflow, so it will halve.  This
+happens every time until it reaches
+an acceptable value.  Additionally, if the correct value of &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; changes over the course of the training run
+so that it needs to be reduced, the same backoff will happen over one or more steps.&lt;/p&gt;
+
+&lt;p&gt;Now, you've probably noticed that while this handles overflows, it doesn't do anything
+with underflows.  That's because those are "invisible" to the scaler.  An overflow will
+manifest as a NaN/infinity in a gradient, which is obviously a sign of a problem that the scaler can check for.  But an underflow
+will just mean that something that should be small but non-zero is zero instead -- and zero is
+a perfectly fine value for a gradient.&lt;/p&gt;
+
+&lt;p&gt;Underflows are handled by the &lt;code&gt;growth_factor=2.0&lt;/code&gt; and the &lt;code&gt;growth_interval=2000&lt;/code&gt; in the docs.  Let's say that the
+scaler has been running for &lt;code&gt;growth_interval&lt;/code&gt; steps with no reductions in the scale.  That may be a sign that it's
+doing its job, and the scale is calibrated correctly -- but it might be a sign that your
+training run is getting underflows and doing nothing.  So after &lt;code&gt;growth_interval&lt;/code&gt; successful steps, &lt;code&gt;update&lt;/code&gt; will
+multiply the scaling factor by &lt;code&gt;growth_factor&lt;/code&gt; so that the next step will try a higher one.&lt;/p&gt;
+
+&lt;p&gt;That might cause an overflow in the next step, of course -- but that would be immediately corrected by
+a reduction in the scale, which would (hopefully) get things back into the right range.  So the net effect
+is that every &lt;code&gt;growth_interval&lt;/code&gt; good steps it will try making the scale a bit higher, so it will rise
+gradually until it hits the maximum level it can be at without causing overflows, then
+sit there, blipping up to an unsustainable number every &lt;code&gt;growth_interval&lt;/code&gt; steps.&lt;/p&gt;
+
+&lt;p&gt;That's unbalanced, of course -- if we overflow, we rescale immediately, but if we're underflowing,
+we rescale after a bunch of steps.  But given that only overflows are visible to the scaler, it's
+a reasonable balance.  After all, if we rescaled upwards every time there were no non-finite values (that
+is, set &lt;code&gt;growth_interval&lt;/code&gt; to 1) then if we got to the right value, we'd be bouncing up to a higher
+one every other step, and skipping half of them due to overflows.&lt;/p&gt;
+
+&lt;p&gt;Now, that does mean that if the scale factor is set too low at the start, then you'll
+wind up with a bunch of wasted steps -- I think that is why the default starting value is
+surprisingly high, at &lt;code&gt;65536.0&lt;/code&gt; -- better to start with too high a value so that it will halve
+each step until it's within range, than to start with too low a value and only scale it up
+after 2,000 steps, and again after 2,000 more, and so on.&lt;/p&gt;
+
+&lt;p&gt;So, that's how the &lt;code&gt;GradScaler&lt;/code&gt; works.  It does, as I thought, skip non-finite gradients -- but
+it's more as a side effect of its dynamic adjustment of the scaling factor than it is
+an explicit feature.  And that, finally, answers a question I had way back in February
+&lt;a href="/2026/02/llm-from-scratch-32b-interventions-gradient-clipping#grumble"&gt;when I was looking into gradient clipping&lt;/a&gt; --
+why is the feature to skip non-finite gradients implemented as part of a tool designed for handling mixed-precision training?
+It's not there as a deliberate choice -- it's just there as a result of how that tool
+detects overflows.&lt;/p&gt;
+
+&lt;p&gt;Now that we know how it works, let's think about how it can fail.&lt;/p&gt;
+
+&lt;h3 id="the-gradscaler-failure-mode"&gt;The &lt;code&gt;GradScaler&lt;/code&gt; failure mode&lt;/h3&gt;
+
+&lt;p&gt;Let's revisit the simplified AMP training loop:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="k"&gt;with&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;amp&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;autocast&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;device_type&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;device&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;type&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;dtype&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float16&lt;/span&gt;&lt;span class="p"&gt;):&lt;/span&gt;
+    &lt;span class="n"&gt;logits&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;model&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;inputs&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+    &lt;span class="n"&gt;loss&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;nn&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;functional&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;cross_entropy&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;
+        &lt;span class="n"&gt;logits&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;flatten&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mi"&gt;0&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="n"&gt;targets&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;flatten&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+    &lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;scale&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;loss&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;backward&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+&lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;step&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;optimizer&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;update&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;We know that the call to &lt;code&gt;scaler.scale&lt;/code&gt; has multiplied our loss by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, then we
+did the (hopefully non-overflowing) backward pass, and then we call the scaler's
+&lt;code&gt;step&lt;/code&gt; and &lt;code&gt;update&lt;/code&gt;.&lt;/p&gt;
+
+&lt;ul&gt;
+&lt;li&gt;If there are any non-finite gradients, &lt;code&gt;step&lt;/code&gt; will skip the step, and &lt;code&gt;update&lt;/code&gt; will reduce &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; to try to bring
+it within range.&lt;/li&gt;
+&lt;li&gt;If there are no non-finite gradients, &lt;code&gt;step&lt;/code&gt; will divide what it has by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, and then use the optimiser to apply them,
+and &lt;code&gt;update&lt;/code&gt; will update a counter of "good" steps so it can try bumping scale up after &lt;code&gt;growth_interval&lt;/code&gt;
+of them -- or will bump it up if it has reached that target.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;What would happen if &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; was zero?&lt;/p&gt;
+
+&lt;ul&gt;
+&lt;li&gt;If there are any non-finite gradients, it will skip the step etc.&lt;/li&gt;
+&lt;li&gt;If there are no non-finite gradients, it will divide them by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, and... oh dear.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;If &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; becomes zero, but we have finite gradients, then when we divide the gradients by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, we get NaNs.
+And the NaN check has already happened, before the division -- so the scaler will ask the optimiser to apply
+NaN updates to the weights.&lt;/p&gt;
+
+&lt;p&gt;Obviously, you wouldn't set the scale to zero directly.  But it can become zero with a long-enough
+series of dynamic backoffs.  Imagine, for example, that you got repeated NaN losses on the
+forward pass, or the gradients repeatedly exploded to NaNs or infinity on the backward.&lt;/p&gt;
+
+&lt;p&gt;The scale is stored as a 32-bit float, so for the sake of argument, let's assume
+that for a particular step, it's set to 4096.0 (that specific number will become relevant later).
+If you get a series of non-finite gradients, then each time
+it will halve -- and eventually it will underflow and reach zero:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="kn"&gt;import&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nn"&gt;torch&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;tensor&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mf"&gt;4096.0&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;dtype&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float32&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="k"&gt;for&lt;/span&gt; &lt;span class="n"&gt;ii&lt;/span&gt; &lt;span class="ow"&gt;in&lt;/span&gt; &lt;span class="nb"&gt;range&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mi"&gt;10_000&lt;/span&gt;&lt;span class="p"&gt;):&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;     &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;*&lt;/span&gt; &lt;span class="mf"&gt;0.5&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;     &lt;span class="k"&gt;if&lt;/span&gt; &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;==&lt;/span&gt; &lt;span class="mi"&gt;0&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;         &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="sa"&gt;f&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;Zero after &lt;/span&gt;&lt;span class="si"&gt;{&lt;/span&gt;&lt;span class="n"&gt;ii&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;+&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="si"&gt;}&lt;/span&gt;&lt;span class="s2"&gt; steps&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;         &lt;span class="k"&gt;break&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;
+&lt;span class="n"&gt;Zero&lt;/span&gt; &lt;span class="n"&gt;after&lt;/span&gt; &lt;span class="mi"&gt;162&lt;/span&gt; &lt;span class="n"&gt;steps&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;And it actually gets a bit worse.  If we look at
+&lt;a href="https://github.com/pytorch/pytorch/blob/31a77fc9c0a7c6fff15a1ff58c743f53b1a9d457/torch/amp/grad_scaler.py#L351"&gt;the code&lt;/a&gt;, it
+(as of this writing) scales the gradients down by &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; using a reciprocal, like this:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;        &lt;span class="n"&gt;inv_scale&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;(&lt;/span&gt;
+            &lt;span class="bp"&gt;self&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;_scale&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;double&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;reciprocal&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+            &lt;span class="k"&gt;if&lt;/span&gt; &lt;span class="bp"&gt;self&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;_scale&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;device&lt;/span&gt; &lt;span class="o"&gt;!=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;device&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;mps:0&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+            &lt;span class="k"&gt;else&lt;/span&gt; &lt;span class="bp"&gt;self&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;_scale&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;reciprocal&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+        &lt;span class="p"&gt;)&lt;/span&gt;
+        &lt;span class="n"&gt;found_inf&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;full&lt;/span&gt;&lt;span class="p"&gt;((),&lt;/span&gt; &lt;span class="mf"&gt;0.0&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;dtype&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float32&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;device&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="bp"&gt;self&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;_scale&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;device&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+
+        &lt;span class="n"&gt;optimizer_state&lt;/span&gt;&lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;found_inf_per_device&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;]&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="bp"&gt;self&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;_unscale_grads_&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;
+            &lt;span class="n"&gt;optimizer&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;inv_scale&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;found_inf&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="kc"&gt;False&lt;/span&gt;
+        &lt;span class="p"&gt;)&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;&lt;code&gt;self._scale&lt;/code&gt; is our &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;S&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt;, and (if we're not on Apple's GPU backend, which is the &lt;code&gt;mps&lt;/code&gt; bit), it
+works out &lt;code&gt;inv_scale&lt;/code&gt; by converting to FP64, taking its reciprocal, and then converting back to FP32
+-- then it multiplies gradients
+by that reciprocal downstream in &lt;code&gt;self._unscale_grads_&lt;/code&gt;.  How small does &lt;code&gt;self._scale&lt;/code&gt;
+need to be before that becomes infinite?&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;tensor&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mf"&gt;4096.0&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;dtype&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float32&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;&amp;gt;&amp;gt;&amp;gt;&lt;/span&gt; &lt;span class="k"&gt;for&lt;/span&gt; &lt;span class="n"&gt;ii&lt;/span&gt; &lt;span class="ow"&gt;in&lt;/span&gt; &lt;span class="nb"&gt;range&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="mi"&gt;10_000&lt;/span&gt;&lt;span class="p"&gt;):&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;     &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;scale&lt;/span&gt; &lt;span class="o"&gt;*&lt;/span&gt; &lt;span class="mf"&gt;0.5&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;     &lt;span class="k"&gt;if&lt;/span&gt; &lt;span class="n"&gt;scale&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;double&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;reciprocal&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;float&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt; &lt;span class="o"&gt;==&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;inf&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;         &lt;span class="nb"&gt;print&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="sa"&gt;f&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;Hit an inf after &lt;/span&gt;&lt;span class="si"&gt;{&lt;/span&gt;&lt;span class="n"&gt;ii&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;+&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="si"&gt;}&lt;/span&gt;&lt;span class="s2"&gt; iterations at &lt;/span&gt;&lt;span class="si"&gt;{&lt;/span&gt;&lt;span class="n"&gt;scale&lt;/span&gt;&lt;span class="si"&gt;}&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;         &lt;span class="k"&gt;break&lt;/span&gt;
+&lt;span class="o"&gt;...&lt;/span&gt;
+&lt;span class="n"&gt;Hit&lt;/span&gt; &lt;span class="n"&gt;an&lt;/span&gt; &lt;span class="n"&gt;inf&lt;/span&gt; &lt;span class="n"&gt;after&lt;/span&gt; &lt;span class="mi"&gt;140&lt;/span&gt; &lt;span class="n"&gt;iterations&lt;/span&gt; &lt;span class="n"&gt;at&lt;/span&gt; &lt;span class="mf"&gt;2.938735877055719e-39&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;So, if we start with a scale of 4096.0, a long string of steps where there are NaNs in the gradients can cause the scaler
+to adjust its scale to zero after 162 bad steps, or even just to a number that is so small that it's essentially
+zero -- in terms of what happens when you try to use it -- after 140 steps.&lt;/p&gt;
+
+&lt;p&gt;But wait, it gets worse again!  You don't even need those NaN steps to be consecutive.  Remember,
+the scaler only adjusts the scale upwards after &lt;code&gt;growth_interval&lt;/code&gt; steps of non-NaN
+updates.  The default interval is 2,000, so if you get, say, 140 steps with NaNs in
+the loss after starting with 4096.0, so long as there are fewer than 2,000 steps with non-NaN loss between each of
+them, you're in this death spiral.  The scaler will keep reducing its scale factor, and
+you'll wind up with garbage weights.  This would happen even with one NaN, then up to 1,999
+OK steps, then another NaN, then up to another 1,999 OK steps, and so on.  So it's more
+plausible than you might think!&lt;/p&gt;
+
+&lt;p&gt;So now let's take a look at what was happening in my training run -- the one that
+started all of this investigation.&lt;/p&gt;
+
+&lt;h3 id="diagnosing-this-run"&gt;Diagnosing this run&lt;/h3&gt;
+
+&lt;p&gt;Let's take a look at those weight norms again:&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/model-norms.png" alt="Norms stabilise but then flip to NaN at global step 17,186" title="Norms stabilise but then flip to NaN at global step 17,186" /&gt;&lt;/p&gt;
+
+&lt;p&gt;I really like Matplotlib's XKCD mode; the slightly wobbly hand-drawn lines reflect the
+uncertainty of measured values quite nicely.  But this is a case where that's fighting
+against us.  Let's look at how it would look if plotted normally (I'll stick to these more
+boring plots for the rest of this post):&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/model-norms-plain.png" alt="Norms stabilise but then flip to NaN at global step 17,186 (no XKCD styling)" title="Norms stabilise but then flip to NaN at global step 17,186 (no XKCD styling)" /&gt;&lt;/p&gt;
+
+&lt;p&gt;There's something very clear there: you can see a tiny blip shortly after step
+15,000, and then everything is completely flat.  The norms don't change until they
+explode to NaNs at step 17,186.  Looking at the raw data, I found that the point where
+the norms "locked" was just after step 15,368 -- for every step thereafter, they were
+identical, until the explosion.&lt;/p&gt;
+
+&lt;p&gt;So, that means that the norms were locked for the 1,817 steps from 15,369 to 17,185
+inclusive.  What was going on then?&lt;/p&gt;
+
+&lt;p&gt;I added code to log the losses (I was doing gradient accumulation over 16 microbatches, so
+each step had 16 losses) and the scaler's scaling factor:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;        &lt;span class="k"&gt;if&lt;/span&gt; &lt;span class="n"&gt;detailed_training_logging&lt;/span&gt; &lt;span class="ow"&gt;and&lt;/span&gt; &lt;span class="n"&gt;rank&lt;/span&gt; &lt;span class="o"&gt;==&lt;/span&gt; &lt;span class="mi"&gt;0&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+            &lt;span class="k"&gt;with&lt;/span&gt; &lt;span class="n"&gt;torch&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;no_grad&lt;/span&gt;&lt;span class="p"&gt;():&lt;/span&gt;
+                &lt;span class="n"&gt;norms&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="n"&gt;name&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;p&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;norm&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;item&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt; &lt;span class="k"&gt;for&lt;/span&gt; &lt;span class="n"&gt;name&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;p&lt;/span&gt; &lt;span class="ow"&gt;in&lt;/span&gt; &lt;span class="n"&gt;model&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;named_parameters&lt;/span&gt;&lt;span class="p"&gt;()}&lt;/span&gt;
+                &lt;span class="k"&gt;with&lt;/span&gt; &lt;span class="nb"&gt;open&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;run_dir&lt;/span&gt; &lt;span class="o"&gt;/&lt;/span&gt; &lt;span class="s2"&gt;&amp;quot;detailed-log.jsonl&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s2"&gt;&amp;quot;a&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt; &lt;span class="k"&gt;as&lt;/span&gt; &lt;span class="n"&gt;f&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+                    &lt;span class="n"&gt;data&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;{&lt;/span&gt;
+                        &lt;span class="s2"&gt;&amp;quot;global_step&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;global_step&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+                        &lt;span class="s2"&gt;&amp;quot;norms&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;norms&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+                        &lt;span class="s2"&gt;&amp;quot;losses&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt; &lt;span class="n"&gt;train_losses&lt;/span&gt;&lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="o"&gt;-&lt;/span&gt;&lt;span class="n"&gt;gradient_accumulation_steps&lt;/span&gt;&lt;span class="p"&gt;:],&lt;/span&gt;
+                    &lt;span class="p"&gt;}&lt;/span&gt;
+                    &lt;span class="k"&gt;if&lt;/span&gt; &lt;span class="n"&gt;scaler&lt;/span&gt; &lt;span class="ow"&gt;is&lt;/span&gt; &lt;span class="ow"&gt;not&lt;/span&gt; &lt;span class="kc"&gt;None&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;
+                        &lt;span class="n"&gt;data&lt;/span&gt;&lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;scaler_scale&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;]&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="n"&gt;scaler&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;get_scale&lt;/span&gt;&lt;span class="p"&gt;()&lt;/span&gt;
+                    &lt;span class="n"&gt;json&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;dump&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="n"&gt;data&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="n"&gt;f&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+                    &lt;span class="n"&gt;f&lt;/span&gt;&lt;span class="o"&gt;.&lt;/span&gt;&lt;span class="n"&gt;write&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;&lt;/span&gt;&lt;span class="se"&gt;\n&lt;/span&gt;&lt;span class="s2"&gt;&amp;quot;&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;...and kicked off the run again.  When it was done, I asked Claude for some
+&lt;a href="https://github.com/gpjt/ddp-base-model-from-scratch/blob/b9ad5348c544ede9e0e896a2ca72fc91958a1155/plot_detailed_log.py"&gt;updated charting code&lt;/a&gt; to see what the results looked like.&lt;/p&gt;
+
+&lt;p&gt;The scaling factor first:&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/scaler-scale-plain.png" alt="Scaling factor collapses sometime after step 15,000" title="Scaling factor collapses sometime after step 15,000" /&gt;&lt;/p&gt;
+
+&lt;p&gt;You can see that it bimbled around a bit (technical term) up until somewhere after step 15,000,
+then dropped off a cliff.  Zooming in:&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/scaler-scale-15300-15600-plain.png" alt="Scaling factor collapses sometime after step 15,000 -- steps 15,300 to 15,600" title="Scaling factor collapses sometime after step 15,000 -- steps 15,300 to 15,600" /&gt;&lt;/p&gt;
+
+&lt;p&gt;To be precise: the scale dropped to a level where dividing by it (specifically in the code, that &lt;code&gt;reciprocal&lt;/code&gt;) would result in
+infinity at step 15,509, and then fell to zero by step 15,531.  And very neatly:&lt;/p&gt;
+
+&lt;ul&gt;
+&lt;li&gt;15,509 is exactly 140 steps from when the NaNs started coming in consistently and norms stopped changing at step 15,369.&lt;/li&gt;
+&lt;li&gt;15,531 is exactly 162 steps from the same point.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;Those match up with the tests above -- when we started with 4096.0, then halved it
+each time until the reciprocals started failing, and until it reached zero.  The reason for
+that starting point of 4096.0 was (as I assume you've guessed) that's what the scaler's scale
+happened to be for the step where the norms stopped changing.&lt;/p&gt;
+
+&lt;p&gt;That would suggest that every step from step 15,369 until 15,531, we got NaNs somewhere in
+the backward pass.  Now, a NaN can potentially appear in the gradients even if the loss
+was finite, due to an exploding gradient overflowing.  But the opposite does not hold: a NaN
+loss will always cause NaN gradients.  So what did our losses look like?&lt;/p&gt;
+
+&lt;p&gt;My logging code was including them, so we can see a chart.  Because each step had 16 losses,
+one for each microbatch in the step,
+the chart shows the average of the finite losses, and then has a red flag at the top
+if there are one or more non-finite losses.&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/step-losses-plain.png" alt="Non-stop NaN losses from step 15,369 onwards, and some before" title="Non-stop NaN losses from step 15,369 onwards, and some before" /&gt;&lt;/p&gt;
+
+&lt;p&gt;...and zooming in to the area in question again:&lt;/p&gt;
+
+&lt;p&gt;&lt;img src="/post-assets/gradscaler-implosion-nans-from-filtered-nans/step-losses-15300-15600-plain.png" alt="Non-stop NaN losses from step 15,369 onwards, and some before -- steps 15,300 to 15,600" title="Non-stop NaN losses from step 15,369 onwards, and some before -- steps 15,300 to 15,600" /&gt;&lt;/p&gt;
+
+&lt;p&gt;You can (hopefully) see that from step 15,369 onwards, every step had at least one NaN.
+There were a couple of NaNs shortly prior to that (they're specifically at steps 15,352 and 15,360), and it recovered
+for a few steps, but then blew up completely.  Additionally, the average finite losses
+had been declining reasonably smoothly over the run, but that first NaN at step 15,352 seemed to kick it
+into an upward trend, and then they got stuck at somewhere around 9 -- unsurprisingly
+not changing much, given that the model's weights were not changing, and we were just seeing
+the results of changing training data.  The scaler was blocking
+all updates due to non-finite gradients.&lt;/p&gt;
+
+&lt;p&gt;Digging into the logs, the losses told the same story -- for every step after 15,368,
+there was at least one NaN in the losses.  The model was broken, our losses were frequently NaNs,
+and the scaler wasn't allowing any updates through.&lt;/p&gt;
+
+&lt;p&gt;Additionally, looking at step 15,352 -- that first NaN loss above --
+the scaler's scale was 524,288.0 there.  Although the only NaN losses before the
+complete collapse at 15,369 were at steps 15,352 and 15,360, the scale also halved on steps 15,354, 15,356, 15,359,
+15,361, and 15,364.  That implies that even with the finite losses, we were pretty frequently
+getting non-finite gradients over that period -- like I said, NaN can potentially appear in the gradients even if the loss
+was finite, due to an exploding gradient overflowing.&lt;/p&gt;
+
+&lt;p&gt;So what happened at step 17,186 that triggered the update where all of the weights got
+trashed?  That's where the NaN issue temporarily stopped.  Let's look at its raw losses from the logs:&lt;/p&gt;
+
+&lt;div class="codehilite"&gt;
+&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="mf"&gt;8.589940071105957&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;10.134101867675781&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;7.456259250640869&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;8.580881118774414&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;8.039091110229492&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;9.646912574768066&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;8.769637107849121&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;6.42511510848999&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;9.974699974060059&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;9.117472648620605&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;9.377853393554688&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;9.64299201965332&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;9.239002227783203&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;6.830324649810791&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;10.035568237304688&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mf"&gt;10.625506401062012&lt;/span&gt;&lt;span class="p"&gt;]&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/div&gt;
+
+&lt;p&gt;They're all finite!  And so now, we have our explanation:&lt;/p&gt;
+
+&lt;ul&gt;
+&lt;li&gt;Training was working reasonably well until step 15,352, where the weights got into a
+state where sometimes the loss was a NaN.  Updates from those broken forward passes
+(and some others with OK forward passes but broken backward ones)
+made the scaler start reducing its scaling factor and stopping the weights from changing,
+but other updates with finite losses were getting through.
+Loss started rising -- we had started "climbing out" of a basin in the loss landscape.&lt;/li&gt;
+&lt;li&gt;By step 15,369, things had become broken enough that every step contained at least one
+NaN, so the scaler halved its scaling factor every step and no updates got through.&lt;/li&gt;
+&lt;li&gt;By step 15,509, the scaler's scale had fallen to a level so low, that when the scaler did
+its reciprocal, we'd get an infinite result -- the scale wasn't zero, but was indistinguishable from it
+in terms of division.  But updates were still not coming through because every step
+had at least one microbatch with a NaN loss, which led to NaN gradients, so the scaler was blocking them.&lt;/li&gt;
+&lt;li&gt;By step 15,531, the scale had underflowed to exactly zero; still every step had
+at least one NaN loss, so the weights remained unchanged.&lt;/li&gt;
+&lt;li&gt;Finally, at step 17,186, by chance a step happened to have no NaNs in its losses.
+The scaler did its job: it multiplied them by the scale, which was zero, did the backward
+pass, multiplied the resulting gradients by the reciprocal of zero and got NaNs, then used those to update the weights.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;And with that we were done.  Guaranteed-finite gradients had overwritten all of our
+weights with NaNs due to a divide-by-zero in the scaler.&lt;/p&gt;
+
+&lt;h3 id="but-bluntly-does-it-really-matter"&gt;But, bluntly, does it really matter?&lt;/h3&gt;
+
+&lt;p&gt;While researching this problem, I came across
+&lt;a href="https://discuss.pytorch.org/t/scaler-get-scale-becomes-zeros-and-loss-is-still-nan-under-autocast/83506/2"&gt;this comment&lt;/a&gt;
+from &lt;code&gt;ptrblck&lt;/code&gt; on the PyTorch forums, writing to someone who'd seen a similar issue:&lt;/p&gt;
+
+&lt;blockquote&gt;
+  &lt;p&gt;If your model outputs NaN values, the training is generally broken and I don’t know if the model can somehow recover from it. [...]&lt;/p&gt;
+&lt;/blockquote&gt;
+
+&lt;p&gt;That's a really good point.  Understanding this was an interesting puzzle -- and, at
+least for me, has been a good way of getting to understand the reasoning behind and the
+implementation of the &lt;code&gt;GradScaler&lt;/code&gt;.  But the issue with finite gradients trashing the model's
+weights with NaNs is a downstream symptom of the real problem -- that the model had started
+diverging and returning results that got NaN losses.  Even in the worst-possible case
+I outlined above, where NaNs appear with as many as &lt;code&gt;growth_interval - 1&lt;/code&gt; good steps between them, I think you
+can make a solid case that something in the model is broken and that is what needs fixing.&lt;/p&gt;
+
+&lt;p&gt;The model I was working with when I hit this problem was one using weight tying, which I've found is very finicky
+about the hyperparameters and general training setup, and this specific training run
+used what I think is too low a value for the weight decay.  And that's the underlying
+problem to fix.&lt;/p&gt;
+
+&lt;p&gt;But at least I now understand &lt;em&gt;why&lt;/em&gt; it's failing in the specific counterintuitive way
+that it is.  And that, I think, is worth a lot.&lt;/p&gt;
+</description>
+      <guid isPermaLink="true">/2026/12/gradscaler-implosion-nans-from-filtered-nans</guid>
+      <pubDate>Fri, 04 Dec 2026 18:00:00 +0000</pubDate>
+    </item>
     <item>
       <title>The Shaving of Yaks is a difficult matter</title>
       <link>https://www.gilesthomas.com/2026/11/yak-shaving</link>
@@ -4881,7 +5497,7 @@ next steps it's best to have something a bit more tangible in mind.&lt;/p&gt;
 
 &lt;p&gt;&lt;small id="diagram-5"&gt;&lt;strong&gt;Diagram 5&lt;/strong&gt;: The &lt;code&gt;xs&lt;/code&gt; tensor as a 3-D cuboid&lt;/small&gt;&lt;/p&gt;
 
-&lt;p&gt;&lt;img src="/post-assets/gpt-2-to-moe/xs-cuboid-3d.svg" alt="The &amp;lt;code&amp;gt;md5-406da7d66d64434e40c8f30d4697332e&amp;lt;/code&amp;gt; tensor as a 3-D cuboid" title="The &amp;lt;code&amp;gt;xs&amp;lt;/code&amp;gt; tensor as a 3-D cuboid" /&gt;&lt;/p&gt;
+&lt;p&gt;&lt;img src="/post-assets/gpt-2-to-moe/xs-cuboid-3d.svg" alt="The &amp;lt;code&amp;gt;md5-65463367adb9eb614dd58c51adb769b4&amp;lt;/code&amp;gt; tensor as a 3-D cuboid" title="The &amp;lt;code&amp;gt;xs&amp;lt;/code&amp;gt; tensor as a 3-D cuboid" /&gt;&lt;/p&gt;
 
 &lt;p&gt;Every dot in that cuboid is a single number.  A single context vector is the numbers
 as you follow a line from the "front" of the cube -- the &lt;code&gt;batch_size&lt;/code&gt; &lt;math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"&gt;&lt;mrow&gt;&lt;mi&gt;&amp;#x000D7;&lt;/mi&gt;&lt;/mrow&gt;&lt;/math&gt; &lt;code&gt;sequence_length&lt;/code&gt;
@@ -8073,200 +8689,6 @@ diagramming package that might work better?&lt;/p&gt;
 </description>
       <guid isPermaLink="true">/2026/08/adding-d2</guid>
       <pubDate>Tue, 25 Aug 2026 23:00:00 +0000</pubDate>
-    </item>
-    <item>
-      <title>Use the built-in GELU, don't roll your own!</title>
-      <link>https://www.gilesthomas.com/2026/08/built-in-gelu</link>
-      <description>&lt;p&gt;Unsurprisingly, &lt;a href="https://docs.pytorch.org/docs/2.13/generated/torch.nn.GELU.html"&gt;PyTorch's own built-in GELU function&lt;/a&gt;
-is faster than the hand-rolled one I've been using to date.  But I was surprised at
-how &lt;em&gt;much&lt;/em&gt; faster using it made things when training my models.  I discovered this
-accidentally just now while working on something unrelated, but am logging the details
-here for anyone else that might find it useful.&lt;/p&gt;
-
-&lt;p&gt;The headline numbers: the same code, training the same model on the same data, ran
-at about:&lt;/p&gt;
-
-&lt;ul&gt;
-&lt;li&gt;21,000 tokens per second using the hand-rolled GELU from &lt;a href="https://sebastianraschka.com/"&gt;Sebastian Raschka&lt;/a&gt;'s book
-"&lt;a href="https://www.manning.com/books/build-a-large-language-model-from-scratch"&gt;Build a Large Language Model (from Scratch)&lt;/a&gt;".&lt;/li&gt;
-&lt;li&gt;25,000 tokens per second using PyTorch's built-in GELU with no arguments.&lt;/li&gt;
-&lt;li&gt;25,000 tokens per second using the built-in GELU with &lt;code&gt;approximate="tanh"&lt;/code&gt;, which
-uses the same maths as Raschka's version under the hood.&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;p&gt;That's a 20% increase in throughput for both of the built-in versions -- definitely nothing to be sneezed at.&lt;/p&gt;
-
-&lt;p&gt;And what is particularly
-interesting is that there aren't that many GELUs going on -- it's a GPT-2 small-style
-model, with 12 layers.  So that's 12 GELUs handling tensors
-shaped &lt;code&gt;(batch_size, seq_len, 4 * d_emb)&lt;/code&gt;, which is &lt;code&gt;(6, 1024, 3072)&lt;/code&gt; for my training setup.
-Given that the rest of the model is doing all of the normal full attention stuff for GPT-2, it's
-&lt;em&gt;really&lt;/em&gt; surprising that the GELUs alone must have been taking up so much of the time.  The throughput
-numbers mean that we must have been spending about 17% of our time on the extra overhead from the hand-rolled
-version, so that sets a lower bound for how much time the GELUs were taking up.&lt;/p&gt;
-&lt;p&gt;Back when I was doing the "interventions" part of my &lt;a href="/llm-from-scratch"&gt;LLM from scratch series&lt;/a&gt;, training
-dozens of GPT-2 small-sized models in the cloud and on my local machines, to keep things simple I used
-the original model code from Raschka's book.
-That happens to have its own implementation of the GELU function --
-you can see &lt;a href="https://github.com/gpjt/ddp-base-model-from-scratch/blob/16dd249447754c3a7be4f1212ccaf312c7416d92/gpt.py#L78"&gt;my copy here&lt;/a&gt;.&lt;/p&gt;
-
-&lt;p&gt;I'm not that sure why the hand-rolled version is in there -- he covers the maths, but the specific implementation isn't explained
-in that much depth, and it seems rather like boilerplate, just a "type this in and use it"
-kind of thing.  By contrast, for example, while he does explain the maths behind cross-entropy loss in similar detail,
-we use the built-in function for it rather than coding it up ourselves.&lt;/p&gt;
-
-&lt;p&gt;When I switched to using JAX for &lt;a href="/2026/07/llm-from-scratch-34b-building-and-training-gpt-2-small-in-jax"&gt;my own from-scratch implementation&lt;/a&gt;,
-I decided to not bother porting the boilerplate, and just used &lt;a href="https://docs.jax.dev/en/latest/_autosummary/jax.nn.gelu.html#jax.nn.gelu"&gt;JAX's own built-in version&lt;/a&gt;.&lt;/p&gt;
-
-&lt;p&gt;I was revisiting the PyTorch code -- I'm in the process of extending it with mixture-of-experts
-support, about which more in a later post -- and decided to switch from the hand-written GELU to the PyTorch one just to
-tidy things up a bit.
-I noticed something interesting -- my new MoE code suddenly seemed to speed up.&lt;/p&gt;
-
-&lt;p&gt;Was that a mirage?  Or had I discovered part -- or even all -- of the reason why the
-JAX code was so much faster than the PyTorch code?  With PyTorch, I was typically
-getting training speeds of about 21,000 tokens per second, while in JAX I was getting 24,000 tps or so.
-I'd been chalking that up to JAX's JIT compilation, but could it have been just a result
-of a random implementation choice I'd made?&lt;/p&gt;
-
-&lt;p&gt;I did three partial test training runs, letting each one run for 20 minutes to allow the
-training speed to settle down from any startup overhead.  Firstly, with the old
-hand-coded GELU:&lt;/p&gt;
-
-&lt;div class="codehilite"&gt;
-&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;giles@poppy:~/Dev/ddp-base-model-from-scratch&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;((&lt;/span&gt;HEAD&lt;span class="w"&gt; &lt;/span&gt;detached&lt;span class="w"&gt; &lt;/span&gt;at&lt;span class="w"&gt; &lt;/span&gt;16dd249&lt;span class="o"&gt;))&lt;/span&gt;$&lt;span class="w"&gt; &lt;/span&gt;uv&lt;span class="w"&gt; &lt;/span&gt;run&lt;span class="w"&gt; &lt;/span&gt;torchrun&lt;span class="w"&gt; &lt;/span&gt;--nproc_per_node&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;1&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;ddp_train.py&lt;span class="w"&gt; &lt;/span&gt;1xrtx3090-baseline&lt;span class="w"&gt; &lt;/span&gt;datasets/
-Fetching&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;files:&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;100&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;███████████████████████████████████████████████████████████████████████████████████████████████████████████████████&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;/4&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;00&lt;/span&gt;:00&amp;lt;&lt;span class="m"&gt;00&lt;/span&gt;:00,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;3173&lt;/span&gt;.90it/s&lt;span class="o"&gt;]&lt;/span&gt;
-Starting&lt;span class="w"&gt; &lt;/span&gt;rank&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;training&lt;span class="w"&gt; &lt;/span&gt;at&lt;span class="w"&gt; &lt;/span&gt;global&lt;span class="w"&gt; &lt;/span&gt;step&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;
-&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt;                                                                                                                  &lt;/span&gt;&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;/33165&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;00&lt;/span&gt;:04&amp;lt;?,&lt;span class="w"&gt; &lt;/span&gt;?it/s,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;10&lt;/span&gt;.991,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;tps&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;19&lt;/span&gt;,982&lt;span class="o"&gt;]&lt;/span&gt;
-
-
-Checkpoint
-
-Continuing&lt;span class="w"&gt; &lt;/span&gt;training
-&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;1&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;▊&lt;span class="w"&gt;                                                                                                     &lt;/span&gt;&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;257&lt;/span&gt;/33165&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;20&lt;/span&gt;:07&amp;lt;&lt;span class="m"&gt;42&lt;/span&gt;:53:57,&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;.69s/it,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;6&lt;/span&gt;.570,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;tps&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;20&lt;/span&gt;,920&lt;span class="o"&gt;]&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;
-&lt;/div&gt;
-
-&lt;p&gt;So it was getting 20,920 on average over those 257 global steps.  That speed was in line with &lt;a href="/2026/04/llm-from-scratch-32k-interventions-training-our-best-model-locally-gradient-accumulation#the-new-local-baseline"&gt;the original run&lt;/a&gt;
-of the configuration I was using.&lt;/p&gt;
-
-&lt;p&gt;Next, I introduced the built-in PyTorch GELU with no arguments:&lt;/p&gt;
-
-&lt;div class="codehilite"&gt;
-&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="gd"&gt;-&lt;/span&gt;
-&lt;span class="gd"&gt;-class GELU(nn.Module):&lt;/span&gt;
-&lt;span class="gd"&gt;-&lt;/span&gt;
-&lt;span class="gd"&gt;-    def forward(self, x):&lt;/span&gt;
-&lt;span class="gd"&gt;-        return 0.5 * x * (1 + torch.tanh(torch.sqrt(torch.tensor(2.0 / torch.pi)) * (x + 0.044715 * torch.pow(x, 3))))&lt;/span&gt;
-&lt;span class="gd"&gt;-&lt;/span&gt;
-&lt;span class="gd"&gt;-&lt;/span&gt;
-&lt;span class="gd"&gt;-&lt;/span&gt;
-&lt;span class="w"&gt; &lt;/span&gt;class FeedForward(nn.Module):
-
-&lt;span class="w"&gt; &lt;/span&gt;    def __init__(self, cfg):
-&lt;span class="w"&gt; &lt;/span&gt;        super().__init__()
-&lt;span class="w"&gt; &lt;/span&gt;        self.layers = nn.Sequential(
-&lt;span class="w"&gt; &lt;/span&gt;            nn.Linear(cfg[&amp;quot;emb_dim&amp;quot;], cfg[&amp;quot;emb_dim&amp;quot;] * 4),
-&lt;span class="gd"&gt;-            GELU(),&lt;/span&gt;
-&lt;span class="gi"&gt;+            nn.GELU(),&lt;/span&gt;
-&lt;span class="w"&gt; &lt;/span&gt;            nn.Linear(cfg[&amp;quot;emb_dim&amp;quot;] * 4, cfg[&amp;quot;emb_dim&amp;quot;])
-&lt;span class="w"&gt; &lt;/span&gt;        )
-&lt;/code&gt;&lt;/pre&gt;
-&lt;/div&gt;
-
-&lt;p&gt;That does the full calculations for GELU, rather than using the &lt;code&gt;tanh&lt;/code&gt;-based approximation that
-the hand-rolled code did.  After 20 minutes, it looked like this:&lt;/p&gt;
-
-&lt;div class="codehilite"&gt;
-&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;giles@poppy:~/Dev/ddp-base-model-from-scratch&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;(&lt;/span&gt;main&lt;span class="o"&gt;)&lt;/span&gt;$&lt;span class="w"&gt; &lt;/span&gt;uv&lt;span class="w"&gt; &lt;/span&gt;run&lt;span class="w"&gt; &lt;/span&gt;torchrun&lt;span class="w"&gt; &lt;/span&gt;--nproc_per_node&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;1&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;ddp_train.py&lt;span class="w"&gt; &lt;/span&gt;1xrtx3090-baseline&lt;span class="w"&gt; &lt;/span&gt;datasets/
-Fetching&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;files:&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;100&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;██████████████████████████████████████████████████████████████████████████████████████████████████████████████████&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;/4&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;00&lt;/span&gt;:00&amp;lt;&lt;span class="m"&gt;00&lt;/span&gt;:00,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;11222&lt;/span&gt;.22it/s&lt;span class="o"&gt;]&lt;/span&gt;
-Starting&lt;span class="w"&gt; &lt;/span&gt;rank&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;training&lt;span class="w"&gt; &lt;/span&gt;at&lt;span class="w"&gt; &lt;/span&gt;global&lt;span class="w"&gt; &lt;/span&gt;step&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;
-&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt;                                                                                                                  &lt;/span&gt;&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;/33165&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;00&lt;/span&gt;:04&amp;lt;?,&lt;span class="w"&gt; &lt;/span&gt;?it/s,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;10&lt;/span&gt;.991,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;tps&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;23&lt;/span&gt;,953&lt;span class="o"&gt;]&lt;/span&gt;
-
-
-Checkpoint
-
-Continuing&lt;span class="w"&gt; &lt;/span&gt;training
-&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;1&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;▉&lt;span class="w"&gt;                                                                                                     &lt;/span&gt;&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;307&lt;/span&gt;/33165&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;20&lt;/span&gt;:00&amp;lt;&lt;span class="m"&gt;35&lt;/span&gt;:40:59,&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;3&lt;/span&gt;.91s/it,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;6&lt;/span&gt;.331,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;tps&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;25&lt;/span&gt;,134&lt;span class="o"&gt;]&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;
-&lt;/div&gt;
-
-&lt;p&gt;So this time we were getting 25,134 tokens per second -- 20% faster!&lt;/p&gt;
-
-&lt;p&gt;By default, PyTorch's GELU uses an exact calculation of the function -- the hand-written
-code from the book uses an approximation using &lt;code&gt;tanh&lt;/code&gt;.  Luckily, you can get that same
-approximation from PyTorch:&lt;/p&gt;
-
-&lt;div class="codehilite"&gt;
-&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="w"&gt; &lt;/span&gt;        super().__init__()
-&lt;span class="w"&gt; &lt;/span&gt;        self.layers = nn.Sequential(
-&lt;span class="w"&gt; &lt;/span&gt;            nn.Linear(cfg[&amp;quot;emb_dim&amp;quot;], cfg[&amp;quot;emb_dim&amp;quot;] * 4),
-&lt;span class="gd"&gt;-            nn.GELU(),&lt;/span&gt;
-&lt;span class="gi"&gt;+            nn.GELU(approximate=&amp;quot;tanh&amp;quot;),&lt;/span&gt;
-&lt;span class="w"&gt; &lt;/span&gt;            nn.Linear(cfg[&amp;quot;emb_dim&amp;quot;] * 4, cfg[&amp;quot;emb_dim&amp;quot;])
-&lt;span class="w"&gt; &lt;/span&gt;        )
-&lt;/code&gt;&lt;/pre&gt;
-&lt;/div&gt;
-
-&lt;p&gt;So, training with that for 20 minutes:&lt;/p&gt;
-
-&lt;div class="codehilite"&gt;
-&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;giles@poppy:~/Dev/ddp-base-model-from-scratch&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;(&lt;/span&gt;main&lt;span class="o"&gt;)&lt;/span&gt;$&lt;span class="w"&gt; &lt;/span&gt;uv&lt;span class="w"&gt; &lt;/span&gt;run&lt;span class="w"&gt; &lt;/span&gt;torchrun&lt;span class="w"&gt; &lt;/span&gt;--nproc_per_node&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;1&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;ddp_train.py&lt;span class="w"&gt; &lt;/span&gt;1xrtx3090-baseline&lt;span class="w"&gt; &lt;/span&gt;datasets/
-Fetching&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;files:&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;100&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;███████████████████████████████████████████████████████████████████████████████████████████████████████████████████&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4&lt;/span&gt;/4&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;00&lt;/span&gt;:00&amp;lt;&lt;span class="m"&gt;00&lt;/span&gt;:00,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;4115&lt;/span&gt;.09it/s&lt;span class="o"&gt;]&lt;/span&gt;
-Starting&lt;span class="w"&gt; &lt;/span&gt;rank&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;training&lt;span class="w"&gt; &lt;/span&gt;at&lt;span class="w"&gt; &lt;/span&gt;global&lt;span class="w"&gt; &lt;/span&gt;step&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;
-&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt;                                                                                                                  &lt;/span&gt;&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;0&lt;/span&gt;/33165&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;00&lt;/span&gt;:04&amp;lt;?,&lt;span class="w"&gt; &lt;/span&gt;?it/s,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;10&lt;/span&gt;.991,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;tps&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;23&lt;/span&gt;,875&lt;span class="o"&gt;]&lt;/span&gt;
-
-
-Checkpoint
-
-Continuing&lt;span class="w"&gt; &lt;/span&gt;training
-&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;1&lt;/span&gt;%&lt;span class="p"&gt;|&lt;/span&gt;▉&lt;span class="w"&gt;                                                                                                     &lt;/span&gt;&lt;span class="p"&gt;|&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="m"&gt;307&lt;/span&gt;/33165&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="o"&gt;[&lt;/span&gt;&lt;span class="m"&gt;20&lt;/span&gt;:00&amp;lt;&lt;span class="m"&gt;35&lt;/span&gt;:39:42,&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="m"&gt;3&lt;/span&gt;.91s/it,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;loss&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;6&lt;/span&gt;.332,&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="nv"&gt;tps&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;&lt;span class="m"&gt;25&lt;/span&gt;,142&lt;span class="o"&gt;]&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;
-&lt;/div&gt;
-
-&lt;p&gt;25,142 tokens per second -- basically the same as the non-approximate version.&lt;/p&gt;
-
-&lt;p&gt;So: switching to the built-in GELU made my PyTorch code run 20% faster, at about 25,000 tps
-rather than 21,000.&lt;/p&gt;
-
-&lt;p&gt;My JAX code, which used JAX's built-in GELU, ran at around 24,000 tps.  I'd actually
-found that rather surprising, because in JAX I was training in full-fat 32-bit floating point, while in PyTorch I was using
-Automatic Mixed Precision (AMP) -- a special mode that allows it to use 16-bit calculations
-where it won't hurt the model much.&lt;/p&gt;
-
-&lt;p&gt;I'd &lt;a href="/2025/12/llm-from-scratch-28-training-a-base-model-from-scratch"&gt;found&lt;/a&gt; that
-AMP gave PyTorch a huge speedup -- from 15,402 tps to 19,797 on one test.  So JAX without AMP
-being so much faster than PyTorch with AMP was a bit of a surprise.  Its JIT is pretty
-amazing, but I didn't expect it to be &lt;em&gt;that&lt;/em&gt; much faster.&lt;/p&gt;
-
-&lt;p&gt;Now I think that we have at least part of an explanation.  I was using JAX's
-built-in GELU (interestingly, with its default parameters, which means that it used the &lt;code&gt;tanh&lt;/code&gt;
-approximation), but the PyTorch code was using the hand-rolled one, and that unduly
-penalised it and erased some of the gains it got from AMP.&lt;/p&gt;
-
-&lt;p&gt;If I really wanted to dig into this, I suppose I might try JAX with a hand-rolled GELU
-to see what happened.  My guess is that because of its JIT, it might actually handle it
-better -- the whole hand-rolled thing could be compiled into one thing on the GPU.  Perhaps
-it would also be interesting to try the non-AMP PyTorch code with the built-in GELU.
-But I doubt that would really be the best use of my time (and my electricity bill),
-so I'll leave it here.&lt;/p&gt;
-
-&lt;p&gt;On the other hand, I do intend to have a look at &lt;code&gt;torch.compile&lt;/code&gt; in the future, to see
-what kind of speedup I can get from it.  And it might be able to compile and fuse together
-the hand-rolled GELU -- so that would be an interesting thing to experiment with in that
-post: does the built-in GELU advantage disappear if we're compiling?&lt;/p&gt;
-
-&lt;p&gt;But anyway, for now, lesson learned: use built-in PyTorch modules when you can.
-It's a pretty obvious one ;-)&lt;/p&gt;
-
-&lt;p&gt;[Update] On X, &lt;a href="https://x.com/rasbt/status/2090254612557156587"&gt;Sebastian Raschka noted&lt;/a&gt; that
-he used the approximate version of GELU in his code so that the models were compatible with the
-OpenAI weights -- they were trained with that version, so they may behave slightly differently
-if you use the "pure" version.  That's a great point, and so I've updated my own copy of the
-code to use &lt;code&gt;approximate="tanh"&lt;/code&gt;.&lt;/p&gt;
-</description>
-      <guid isPermaLink="true">/2026/08/built-in-gelu</guid>
-      <pubDate>Thu, 20 Aug 2026 02:00:00 +0000</pubDate>
     </item>
   </channel>
 </rss>
