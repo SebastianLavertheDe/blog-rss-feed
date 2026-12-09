@@ -7,7 +7,1287 @@
     <docs>http://www.rssboard.org/rss-specification</docs>
     <generator>python-feedgen</generator>
     <language>en</language>
-    <lastBuildDate>Tue, 08 Dec 2026 16:25:25 +0000</lastBuildDate>
+    <lastBuildDate>Wed, 09 Dec 2026 02:23:41 +0000</lastBuildDate>
+    <item>
+      <title>Inside the Intel 8087 chip: logarithm algorithms</title>
+      <link>http://www.righto.com/2026/12/intel-8087-logarithm-microcode.html</link>
+      <description>&lt;p&gt;In 1980, Intel introduced the 8087 floating-point coprocessor chip, a partner to
+the 8086 microprocessor that powered the IBM PC and other systems.
+The 8087 was highly desirable for numerical applications such as CAD and spreadsheets because
+it sped up floating-point operations by a factor of 100.&lt;span id="fnref:speedup"&gt;&lt;a class="ref" href="#fn:speedup"&gt;1&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;p&gt;The 8087 provides two logarithm instructions, the slowest and most
+complicated of all its instructions.&lt;span id="fnref:complexity"&gt;&lt;a class="ref" href="#fn:complexity"&gt;2&lt;/a&gt;&lt;/span&gt;
+The difficulty is that the logarithm is a transcendental function, so it can't
+be computed with elementary functions, but must be approximated.
+The challenge for the 8087's designers was to
+develop a highly accurate algorithm that was as fast as possible given the hardware at the time.
+They developed a complicated hybrid algorithm based on an efficient technique called CORDIC,
+combined with a rational polynomial approximation that dramatically improves the accuracy.&lt;/p&gt;
+&lt;p&gt;In this article, I examine the microcode that implements the logarithm,
+which turned out to be much more complicated than I expected.
+I'll also discuss the history of the 8087's logarithm algorithm, which dates back to 1617,
+as well as an implausible claim that Richard Feynman invented this logarithm algorithm during the Manhattan Project. &lt;/p&gt;
+&lt;!-- 
+The 8087 uses a CORDIC-like algorithm, using fast binary shift-and-add
+operations along with a table of 14 constants. 
+However, the 8087 also uses a special ratio of polynomials, a Padé approximation, to obtain
+64-bit accuracy.
+Moreover, the 8087's algorithms have additional complications to improve their accuracy.
+--&gt;
+
+&lt;p&gt;To explore the 8087's circuitry, I popped the metal lid off a chip with a chisel
+and used a metallurgical microscope to create the high-resolution image below.
+The microcode ROM is the large rectangular region in the center of the die, holding the 1648 micro-instructions that control the chip.
+The bottom half of the chip (red box) is the datapath, the circuitry that performs floating-point calculations on 80-bit values.&lt;span id="fnref:bits"&gt;&lt;a class="ref" href="#fn:bits"&gt;3&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/8087-datapath-zoom-diagram2.jpg"&gt;&lt;img alt="A close-up of the 8087's datapath, showing functional blocks that are used by the logarithm instructions. Click this image (or any other) for a larger version." class="hilite" height="730" src="https://static.righto.com/images/8087-log/8087-datapath-zoom-diagram2-w600.jpg" title="A close-up of the 8087's datapath, showing functional blocks that are used by the logarithm instructions. Click this image (or any other) for a larger version." width="600" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A close-up of the 8087's datapath, showing functional blocks that are used by the logarithm instructions. Click this image (or any other) for a larger version.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;Zooming in on the datapath shows the relevant functional units.
+The exponent ROM holds fixed exponent values.
+The constant ROM holds constants, including the logarithm constants used by the CORDIC algorithm.
+The shifter is a large component; it shifts a 64-bit value left or right by arbitrary amounts.
+The adder is the heart of the 8087's calculations; as well as providing addition and subtraction, it is used in a loop for multiplication, division, and square roots.
+The B register holds one input to the adder. The sum register holds the adder's output.
+The eight stack registers and the temporary registers hold floating-point numbers.
+Finally, the shift register holds 16 quotient bits during the CORDIC calculations.&lt;/p&gt;
+&lt;h2&gt;The history behind the 8087's logarithm algorithm&lt;/h2&gt;
+&lt;p&gt;The 8087's logarithm algorithm has a surprisingly long history, based on the log tables computed by
+English mathematician Henry Briggs in the early 1600s.
+Briggs was a professor who spent 15 years tediously creating tables of base-10 logarithms by hand,
+calculating the values to a remarkable 15 digits.
+Briggs' tables were used for centuries, until over 400 "human computers" calculated
+&lt;a href="https://en.wikipedia.org/wiki/Mathematical_Tables_Project"&gt;new tables&lt;/a&gt;
+during the Great Depression, part of a public works project to alleviate unemployment under
+Roosevelt's New Deal.
+The excerpt below from Briggs' 1617 log table shows the 15-digit logs of whole numbers,
+ending with log&lt;sub&gt;10&lt;/sub&gt;(1000) = 3.&lt;span id="fnref:briggs"&gt;&lt;a class="ref" href="#fn:briggs"&gt;4&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/briggs.jpg"&gt;&lt;img alt="A short section from Briggs' 1617 log table Logarithmorum chilias prima.
+This shows the logs of 964 through 967 and 997 through 1000. The numbers on the left
+(4xxx) are the differences between successive logs, scaled by 107,
+useful for interpolation.
+From archive.org." class="hilite" height="115" src="https://static.righto.com/images/8087-log/briggs-w600.jpg" title="A short section from Briggs' 1617 log table Logarithmorum chilias prima.
+This shows the logs of 964 through 967 and 997 through 1000. The numbers on the left
+(4xxx) are the differences between successive logs, scaled by 107,
+useful for interpolation.
+From archive.org." width="600" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A short section from Briggs' 1617 log table &lt;i&gt;Logarithmorum chilias prima&lt;/i&gt;.
+This shows the logs of 964 through 967 and 997 through 1000. The numbers on the left
+(4xxx) are the differences between successive logs, scaled by 10&lt;sup&gt;7&lt;/sup&gt;,
+useful for interpolation.
+From &lt;a href="https://archive.org/details/bim_early-english-books-1475-1640_logarithmorum-chilias-pr_briggs-henry_1617/mode/2up"&gt;archive.org&lt;/a&gt;.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;Briggs was working decades before the invention of calculus, so he didn't
+have the benefit of derivatives, Taylor series, and so forth, but needed to invent 
+various techniques to compute logarithms.
+The technique that led to the 8087 is called the radix method and is described in Latin in his
+&lt;a href="https://archive.org/details/arithmeticalogar00brig/page/33/mode/1up"&gt;Arithmetica Logarithimica&lt;/a&gt;,
+1624.
+First, a number N is decomposed into factors of the form &lt;code&gt;1+q&lt;sub&gt;i&lt;/sub&gt;/10&lt;sup&gt;i&lt;/sup&gt;&lt;/code&gt;.
+Then, the logarithm is computed by adding the logs of each term, which were precomputed
+by other means.
+(Recall that &lt;code&gt;log(A⋅B⋅C⋯) = log(A)+log(B)+log(C)+⋯&lt;/code&gt;.)
+For instance, to find the log of &lt;code&gt;2966.82051456&lt;/code&gt;, the number is factored as
+&lt;code&gt;2966⋅(1.00002)⋅(1.000007)⋅(1.0000006)⋅(1.00000006)⋯&lt;/code&gt;.
+This decomposition isn't obvious, but
+because each factor has a single digit, the decomposition can be computed
+by a straightforward algorithm similar to long division, with the &lt;code&gt;q&lt;sub&gt;i&lt;/sub&gt;&lt;/code&gt; digits analogous
+to digits of the quotient.&lt;span id="fnref:radix"&gt;&lt;a class="ref" href="#fn:radix"&gt;5&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;p&gt;Briggs' radix technique has three important characteristics:
+it operates digit-by-digit, uses factors that make multiplication easy, and
+uses a table of precomputed values.
+Later algorithms, such as CORDIC, share these three characteristics because they
+simplify calculation, not only by hand but also by computer.&lt;/p&gt;
+&lt;p&gt;In 1956, the CORDIC algorithm was developed by engineer Jack Volder to compute
+trigonometric functions for a supersonic aircraft, the B-58 Hustler.&lt;span id="fnref:volder"&gt;&lt;a class="ref" href="#fn:volder"&gt;6&lt;/a&gt;&lt;/span&gt;
+CORDIC gets its name from the computer that implemented this algorithm: "COordinate Rotation DIgital Computer".
+The algorithm operates in binary (rather than decimal), using bit shifts and adds to compute
+trig functions by rotating a two-dimensional coordinate.
+This algorithm has many important similarities with Briggs' algorithm:
+it operates bit by bit, it uses factors to make multiplication easy, and it
+uses a table of precomputed values.
+The 8087's transcendental functions are said&lt;span id="fnref:8087cordic"&gt;&lt;a class="ref" href="#fn:8087cordic"&gt;7&lt;/a&gt;&lt;/span&gt; to be computed using the CORDIC algorithm.
+However, the 8087's logarithm function is very different from the original CORDIC logarithm,
+which was based on the hyperbolic arctangent.&lt;/p&gt;
+&lt;p&gt;In 1962, John Meggitt at IBM in England developed a technique to compute
+log, tan, square roots, and their inverses, inspired by Briggs
+(and apparently independent from CORDIC).
+His paper,
+&lt;a href="https://doi.org/10.1147/rd.62.0210"&gt;Pseudo Division and Pseudo Multiplication Processes&lt;/a&gt;,
+described how a logarithm could be computed by breaking numbers into factors
+of the form &lt;code&gt;1+10&lt;sup&gt;-n&lt;/sup&gt;&lt;/code&gt; and then adding up the associated constants &lt;code&gt;log(1+10&lt;sup&gt;-n&lt;/sup&gt;)&lt;/code&gt;.
+A key insight was that the factors could be calculated using integer arithmetic, taking
+advantage of the ease of multiplying by 10 on a decimal machine.
+(Although the paper described decimal arithmetic, Meggitt recognized that the same approach
+could be used in binary.)&lt;/p&gt;
+&lt;p&gt;Meggitt's terms pseudo-division and pseudo-multiplication became widely used;
+the 8087's transcendental functions are often described with these terms.&lt;span id="fnref2:8087cordic"&gt;&lt;a class="ref" href="#fn:8087cordic"&gt;7&lt;/a&gt;&lt;/span&gt;
+Determining how many times each factor 1+10&lt;sup&gt;-n&lt;/sup&gt; is used is called pseudo-division,
+and generates a sequence of pseudo-quotient digits.
+(The algorithm in the paper turns out to be very similar to division.)
+For instance, to compute the log of 5.6, pseudo-division yields
+&lt;code&gt;5.6 ≈ (1+1)&lt;sup&gt;2&lt;/sup&gt;⋅(1+0.1)&lt;sup&gt;3&lt;/sup&gt;⋅(1+0.01)&lt;sup&gt;5&lt;/sup&gt;&lt;/code&gt;,
+the pseudo-quotient digits are 2, 3, and 5.
+Multiplying the log constants by the pseudo-quotient digits
+is called pseudo-multiplication.
+For example, using the previous pseudo-quotient digits, &lt;code&gt;2⋅ln(1+1)+3⋅ln(1+0.1)+5⋅ln(1+0.01) ≈ 1.72&lt;/code&gt;, the natural log of 5.6.
+Meggitt used fewer factors than Briggs, but used factors multiple times;
+for example, Meggitt could use 1.001&lt;sup&gt;5&lt;/sup&gt;, where Briggs would use 1.005.
+This reduced the size of the lookup table, important for computers with limited
+storage capacity.&lt;/p&gt;
+&lt;p&gt;The prolific inventor An Wang is best known for obtaining an early patent on magnetic core memory
+and then cofounding the computer company Wang Laboratories.
+In 1964, Wang received a &lt;a href="https://patents.google.com/patent/US3402285A"&gt;patent&lt;/a&gt; on
+a base-10 algorithm to compute logarithms through shifts and adds and table lookups.&lt;span id="fnref:alternating"&gt;&lt;a class="ref" href="#fn:alternating"&gt;8&lt;/a&gt;&lt;/span&gt;
+As far as I can tell, this was developed independently of the CORDIC or pseudo-division
+approaches.
+Amusingly, Wang accused Hewlett-Packard of infringing this patent with their HP 9100 Scientific Calculator; HP's lawyer sent back a note with
+a reference to the log tables in Latin that Briggs created centuries earlier, saying, "It looks like prior art to me,"
+and didn't hear anything more from Wang (&lt;a href="https://www.hpmemoryproject.org/timeline/dave_cochran/a_quarter_century_at_hp_00.htm#chapter_07"&gt;details&lt;/a&gt;).&lt;/p&gt;
+&lt;p&gt;Hewlett-Packard developed fast and accurate transcendental algorithms for their
+computers and scientific calculators, which directly influenced the 8087.&lt;span id="fnref:hp"&gt;&lt;a class="ref" href="#fn:hp"&gt;9&lt;/a&gt;&lt;/span&gt;
+Volder (the inventor of CORDIC) partnered with Malcom MacMillan, a physicist, to develop
+a fixed-point calculator called Athena that used the CORDIC algorithms.
+They demonstrated the calculator in 1965 and impressed the head of HP Labs with the
+potential of CORDIC.
+These algorithms were combined with the hardware ideas of another
+prototype computer&amp;mdash;called the "Green Machine" due to its Cadillac green paint&amp;mdash;to
+create HP's first calculator, the popular 9100A, introduced in 1968 for $4900 (a jaw-dropping $35,000 in current dollars).&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/hp9100a.jpg"&gt;&lt;img alt="The HP 9100A Scientific Calculator, advertised as a personal computer. Image by Rama &amp;amp; Musée Bolo, CC BY-SA 2.0 FR, via Wikimedia Commons." class="hilite" height="301" src="https://static.righto.com/images/8087-log/hp9100a-w370.jpg" title="The HP 9100A Scientific Calculator, advertised as a personal computer. Image by Rama &amp;amp; Musée Bolo, CC BY-SA 2.0 FR, via Wikimedia Commons." width="370" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The HP 9100A Scientific Calculator, advertised as a personal computer. Image by Rama &amp; Musée Bolo, &lt;a href="https://creativecommons.org/licenses/by-sa/2.0/fr/deed.en"&gt;CC BY-SA 2.0 FR&lt;/a&gt;, via &lt;a href="https://commons.wikimedia.org/wiki/File:HP9100A-IMG_0310.JPG"&gt;Wikimedia Commons&lt;/a&gt;.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;John Walther, an HP engineer, was inspired by the 9100A's CORDIC algorithms to build a
+floating point coprocessor for the HP 2116 minicomputer in 1971. (In this era,
+a coprocessor was a large box of circuitry, not a chip like the 8087.)
+Although the HP 2152A coprocessor project was canceled, Walther wrote an influential
+paper on CORDIC, &lt;a href="https://www.ece.ucdavis.edu/~vojin/CLASSES/EPFL/Papers/21-Welther-El_funct.pdf"&gt;A Unified Algorithm for Elementary Functions&lt;/a&gt;, considered one of the top computer papers of 1971.
+The designers of the 8087 stated that its transcendental functions are based on this paper.
+(Curiously, the 8087's logarithm algorithm is completely different from the hyperbolic arctangent approach that Walther used.)&lt;/p&gt;
+&lt;p&gt;One thing that I find interesting about this history is that CORDIC and pseudo-division are fundamentally
+the same, using fast shifts-and-adds to accumulate values from a table of constants.
+However, the two techniques were developed independently and were treated as separate
+techniques until the 1970s, when the terminology started being used interchangeably.&lt;span id="fnref:terminology"&gt;&lt;a class="ref" href="#fn:terminology"&gt;10&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;h3&gt;A Feynman connection?&lt;/h3&gt;
+&lt;p&gt;From 1943 to 1945, physicist Richard Feynman worked on the Manhattan Project at Los Alamos.
+He ended up running the "IBM group", which used IBM accounting machines to perform numerical
+calculations for the atomic bomb project.
+These electromechanical machines performed decimal-based additions and subtractions,
+aided by devices to multiply and divide. By repeatedly performing simple operations on data stored on
+thousands of punch cards, these machines could simulate atomic explosions, although it
+took weeks to solve a problem.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/ibm-calculating-machines.jpg"&gt;&lt;img alt="IBM punch card equipment at Los Alamos, c. Nov. 1944.
+The machines are 031 Duplicating Keypunch (left), 601 Multiplier (back), 601 Multiplier with divide (back right), 513 Reproducing Punch (front right) (details).
+Photo from Computing and the Manhattan Project." class="hilite" height="278" src="https://static.righto.com/images/8087-log/ibm-calculating-machines-w450.jpg" title="IBM punch card equipment at Los Alamos, c. Nov. 1944.
+The machines are 031 Duplicating Keypunch (left), 601 Multiplier (back), 601 Multiplier with divide (back right), 513 Reproducing Punch (front right) (details).
+Photo from Computing and the Manhattan Project." width="450" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;IBM punch card equipment at Los Alamos, c. Nov. 1944.
+The machines are 031 Duplicating Keypunch (left), 601 Multiplier (back), 601 Multiplier with divide (back right), 513 Reproducing Punch (front right) (&lt;a href="https://doi.org/10.1080/00295450.2021.1940060"&gt;details&lt;/a&gt;).
+Photo from &lt;a href="https://ahf.nuclearmuseum.org/ahf/history/computing-and-manhattan-project/"&gt;Computing and the Manhattan Project&lt;/a&gt;.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;Decades later, Feynman consulted for Thinking Machines, a supercomputer manufacturer.
+Among other things, he implemented a logarithm algorithm for the Connection Machine,
+a massively parallel computer known for its tens of thousands of LEDs
+that dramatically showed the status of each processor.
+In 1989, Danny Hillis, the cofounder of Thinking Machines,
+&lt;a href="https://physicstoday.aip.org/features/richard-feynman-and-the-connection-machine"&gt;claimed&lt;/a&gt;
+that Feynman invented
+the bitwise logarithm algorithm at Los Alamos:&lt;span id="fnref:uniquely"&gt;&lt;a class="ref" href="#fn:uniquely"&gt;11&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;blockquote&gt;
+The part that he was proudest of was the
+subroutine for computing a logarithm. I mention it here
+not only because it is a clever algorithm, but also
+because it is a specific contribution Richard made to the
+mainstream of computer science. He had invented it at
+Los Alamos.
+Consider the problem of finding the logarithm of a
+fractional number between 1 and 2. (The algorithm can be
+generalized without too much difficulty.)
+Feynman observed that any such number can be uniquely represented
+as a product of numbers of the form 1 + 2&lt;sup&gt;-k&lt;/sup&gt;, where k is an
+integer. Testing for the presence of each of these factors in
+a binary representation is simply a matter of a shift and a
+subtraction. Once the factors are determined, the logarithm can be computed by adding together the precomputed logarithms of the factors. The algorithm fit the
+Connection Machine especially well because the small
+table of the logarithms of 1 + 2&lt;sup&gt;-k&lt;/sup&gt; could be shared by all
+the processors. The entire computation took less time
+than doing a division.
+&lt;/blockquote&gt;
+
+&lt;p&gt;I consider this claim to be highly unlikely.
+First, Feynman worked with IBM accounting machines that used &lt;em&gt;decimal&lt;/em&gt; arithmetic.
+The machines did not use binary, so the algorithm above wouldn't work on these machines.
+For transcendental functions, these machines used table lookup and interpolation, so there
+was no reason to implement a logarithm function.
+On the contrary, Feynman criticized a coworker for implementing an arc-tangent function, saying that
+it was absolutely useless since they had tables of arc-tangents.
+Moreover, Feynman wrote in detail about his work on these machines during the Manhattan
+Project, but he didn't mention anything about logarithms.&lt;span id="fnref:feynman"&gt;&lt;a class="ref" href="#fn:feynman"&gt;12&lt;/a&gt;&lt;/span&gt;
+Feynman's &lt;a href="https://www.feynmanlectures.caltech.edu/I_22.html"&gt;Lectures on Physics&lt;/a&gt; (1963)
+have a detailed discussion of logarithms, but he didn't mention
+this algorithm or that he had invented an algorithm. Instead, he describes Briggs' algorithm
+from the 1600s as the way that logarithm tables are computed.
+If Feynman had invented a new logarithm algorithm, he surely would have mentioned it.&lt;/p&gt;
+&lt;p&gt;When Feynman worked on the Connection Machine in 1983, the CORDIC-style logarithm algorithm
+was well known and described in multiple publications,
+so his use of it in the Connection Machine wasn't any sort of breakthrough.
+Ironically,
+in 1983 his &lt;a href="https://en.wikipedia.org/wiki/History_of_computing#:~:text=by%201976%20Feynman%20had%20purchased%20an%20HP%2D25%20calculator"&gt;HP calculator&lt;/a&gt; was already using this algorithm,
+along with
+&lt;a href="https://www.youtube.com/watch?v=FCLd5a2GZiY&amp;amp;t=3s"&gt;his IBM PC&lt;/a&gt; (assuming it had an 8087 chip).&lt;/p&gt;
+&lt;p&gt;The claim that Feynman invented the algorithm at Los Alamos is highly dubious since it is second-hand, published after Feynman's death
+and over 40 years after the supposed invention of the algorithm.
+It's more likely that Hillis misinterpreted something that Feynman said about the algorithm.
+Without more evidence, I categorize this as Feynman mythology and
+consider the name on Wikipedia&amp;mdash;&lt;a href="https://en.wikipedia.org/wiki/Logarithm#Feynman's_algorithm"&gt;Feynman's Algorithm&lt;/a&gt;&amp;mdash;to be unwarranted;
+"Briggs' algorithm" would be more appropriate.&lt;/p&gt;
+&lt;h2&gt;Relevant hardware details of the 8087&lt;/h2&gt;
+&lt;p&gt;Before describing how the 8087's microcode implements the logarithm algorithm,
+I'll explain some features of the 8087's internal architecture.
+The logarithm algorithm was designed around the strengths and weaknesses of
+the 8087.
+Specifically,
+the 8087 could add or subtract quickly with its wide parallel adder.
+Division, however, was much slower, requiring a loop of 64 subtracts and shifts.
+Multiplication was faster than division&amp;mdash;the Booth multiplication hardware operated on
+two bits at a time&amp;mdash;but still slow.
+However, multiplying or dividing by a power of two was fast due to the hardware shifter.
+The 8087's small constant ROM only held 42 constants, limiting how many CORDIC loops
+could be performed.&lt;/p&gt;
+&lt;p&gt;The 8087 supports a variety of data types, but
+internally, the 8087 stores numbers in an 80-bit format called "temporary real".
+Results are computed as temporary reals and then truncated to smaller sizes if needed.
+A temporary real number has a sign bit, a 15-bit exponent, and a 64-bit significand.
+The exponent is stored with a "bias" of 16383 added to it, so the stored exponent is always positive, even if the real
+exponent is negative. For instance, an exponent of 1 is stored as &lt;code&gt;0x4000&lt;/code&gt;, and an exponent of -16 is stored as &lt;code&gt;0x3fef&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/registers.jpg"&gt;&lt;img alt="The 80-bit temporary real format and the register formats. The dot indicates the binary point, analogous to the decimal point." class="hilite" height="229" src="https://static.righto.com/images/8087-log/registers-w600.jpg" title="The 80-bit temporary real format and the register formats. The dot indicates the binary point, analogous to the decimal point." width="600" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The 80-bit temporary real format and the register formats. The dot indicates the binary point, analogous to the decimal point.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;For the programmer, the 8087 has eight internal registers, organized as a stack.
+Each register holds an 80-bit floating-point number.
+To optimize performance,
+each value in the register stack also has an associated "tag" value:
+zero, valid, special, or empty.
+The 8087 also has temporary registers that it uses internally.
+&lt;code&gt;tmpA&lt;/code&gt; and &lt;code&gt;tmpB&lt;/code&gt; are 80-bit registers, along
+with two tag bits.
+However, &lt;code&gt;tmpC&lt;/code&gt; is different: it doesn't have a sign, exponent, or tag.
+Moreover,
+the significand is 68 bits; &lt;code&gt;tmpC&lt;/code&gt; has an additional
+bit to prevent overflow and three additional low-order bits for rounding, known as
+&lt;em&gt;guard&lt;/em&gt;, &lt;em&gt;round&lt;/em&gt;, and &lt;em&gt;sticky&lt;/em&gt;.&lt;/p&gt;
+&lt;p&gt;The 8087's microcode is closer to machine language than most types of microcode.
+Each 16-bit micro-instruction performs one low-level operation.
+Many of the operations move data from one register to another.
+Other operations provide conditional jumps, subroutine calls, and returns.&lt;/p&gt;
+&lt;p&gt;The heart of the 8087's processing is the 69-bit integer adder, which I discussed &lt;a href="https://www.righto.com/2026/06/intel-8087-adder-reverse-engineered.html"&gt;here&lt;/a&gt;.
+(The adder has more than 64 bits because it has three rounding bits and a couple of
+additional high-order bits for overflow and multiplication.)
+Integer addition takes two micro-instructions as well as one extra clock cycle.
+The first micro-instruction
+specifies the first argument to add and selects various options such as
+carry and rounding.
+(For subtraction, an option complements the second argument.)
+The second argument to the adder always comes from the &lt;code&gt;B&lt;/code&gt; register, which confusingly is
+unrelated to the &lt;code&gt;tmpB&lt;/code&gt; register.
+The result of the addition operation is placed in a special register called the sum register.
+A second micro-instruction (which may be many instructions after the first) moves the result from the sum register to a destination.&lt;/p&gt;
+&lt;p&gt;Floating-point also makes extensive use of the bit shifter, which shifts a 68-bit value
+by an arbitrary number of positions, left or right; I wrote about it &lt;a href="https://www.righto.com/2020/05/die-analysis-of-8087-math-coprocessors.html"&gt;here&lt;/a&gt;.
+Like the adder, a bit shift operation takes two micro-instructions: the first moves a value to the shifter and
+configures the direction and amount of shift. The second micro-instruction
+moves the result from the shifter to a destination.&lt;/p&gt;
+&lt;h2&gt;The 8087's logarithm algorithm&lt;/h2&gt;
+&lt;p&gt;The 8087's logarithm algorithm has its origin in Meggitt's pseudo-division and
+pseudo-multiplication algorithm described earlier, except that the 8087 uses base 2 instead of
+base 10.
+Thus, the 8087's factors are of the form 1+2&lt;sup&gt;-k&lt;/sup&gt;, so the pre-computed constants are
+log&lt;sub&gt;2&lt;/sub&gt;(1+2&lt;sup&gt;-k&lt;/sup&gt;).
+Multiplying by a factor is accomplished by a binary shift and an add, which is
+fast in hardware.
+The constants are stored in a constant ROM (below) inside the 8087 chip.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/constants.jpg"&gt;&lt;img alt="Part of the 8087's constant ROM. Two constants are interleaved in each column; the silicon doping pattern creates a transistor for a 1 bit and the absence of a transistor for a 0 bit. The section on the right holds the 14 log constants." class="hilite" height="225" src="https://static.righto.com/images/8087-log/constants-w500.jpg" title="Part of the 8087's constant ROM. Two constants are interleaved in each column; the silicon doping pattern creates a transistor for a 1 bit and the absence of a transistor for a 0 bit. The section on the right holds the 14 log constants." width="500" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Part of the 8087's constant ROM. Two constants are interleaved in each column; the silicon doping pattern creates a transistor for a 1 bit and the absence of a transistor for a 0 bit. The section on the right holds the 14 log constants.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;The table below shows (conceptually) how this process calculates the log of .73.
+At each step, the current product is multiplied by 1+2&lt;sup&gt;-i&lt;/sup&gt;.
+If the value exceeds 1, the factor is skipped (crossed out), and the previous value is used.
+The quotient bit q is set to 1 if the factor is used, and 0 otherwise.
+The last column shows the logarithm of each factor, which comes from a constant table stored in ROM.
+At the end, adding up the selected log constants (the ones with q=1) produces the
+desired log (negated).
+The important thing is that the multiplication step is simply a binary shift and add, not a
+slow, real multiplication, so this process is fast.&lt;/p&gt;
+&lt;style type="text/css"&gt;
+table#log {border-collapse: collapse; border: 1px solid #ccc;font-family:"Times New Roman", serif;font-variant-numeric: tabular-nums;}
+table#log th { border-bottom: 1px solid `#0333`;}
+table#log th,td { border-left: 1px solid #ccc; border-right; 1px solid #ccc; padding: 0 7px;}
+table#log td.strike { text-decoration: line-through red;}
+table#log tr.tb { border-top: 1px solid #ccc;}
+table#log tr.bb { border-bottom: 1px solid #ccc;}
+&lt;/style&gt;
+&lt;table id="log"&gt;
+&lt;tr&gt;&lt;th&gt;i&lt;/th&gt;&lt;th&gt;1+2&lt;sup&gt;-i&lt;/sup&gt;&lt;/th&gt;&lt;th&gt;x prod&lt;/th&gt;&lt;th&gt;q&lt;/th&gt;&lt;th&gt;log&lt;sub&gt;2&lt;/sub&gt; 1+2&lt;sup&gt;-i&lt;/sup&gt;&lt;/th&gt;&lt;/tr&gt;
+
+&lt;tr class="bb"&gt;&lt;td&gt;&lt;td&gt;&lt;/td&gt;&lt;/td&gt;&lt;td&gt;0.730000&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;td&gt;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;2&lt;/td&gt;&lt;td&gt;1.250000&lt;/td&gt;&lt;td&gt;0.912500&lt;/td&gt;&lt;td&gt;1&lt;/td&gt;&lt;td&gt;0.321928&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;3&lt;/td&gt;&lt;td&gt;1.125000&lt;/td&gt;&lt;td class="strike"&gt;1.026563&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;4&lt;/td&gt;&lt;td&gt;1.062500&lt;/td&gt;&lt;td&gt;0.969531&lt;/td&gt;&lt;td&gt;1&lt;/td&gt;&lt;td&gt;0.087463&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;5&lt;/td&gt;&lt;td&gt;1.031250&lt;/td&gt;&lt;td&gt;0.999829&lt;/td&gt;&lt;td&gt;1&lt;/td&gt;&lt;td&gt;0.044394&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;6&lt;/td&gt;&lt;td&gt;1.015625&lt;/td&gt;&lt;td class="strike"&gt;1.015451&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;7&lt;/td&gt;&lt;td&gt;1.007812&lt;/td&gt;&lt;td class="strike"&gt;1.007640&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;8&lt;/td&gt;&lt;td&gt;1.003906&lt;/td&gt;&lt;td class="strike"&gt;1.003735&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;9&lt;/td&gt;&lt;td&gt;1.001953&lt;/td&gt;&lt;td class="strike"&gt;1.001782&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;10&lt;/td&gt;&lt;td&gt;1.000977&lt;/td&gt;&lt;td class="strike"&gt;1.000805&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;11&lt;/td&gt;&lt;td&gt;1.000488&lt;/td&gt;&lt;td class="strike"&gt;1.000317&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;12&lt;/td&gt;&lt;td&gt;1.000244&lt;/td&gt;&lt;td class="strike"&gt;1.000073&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;13&lt;/td&gt;&lt;td&gt;1.000122&lt;/td&gt;&lt;td&gt;0.999951&lt;/td&gt;&lt;td&gt;1&lt;/td&gt;&lt;td&gt;0.000176&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;14&lt;/td&gt;&lt;td&gt;1.000061&lt;/td&gt;&lt;td class="strike"&gt;1.000012&lt;/td&gt;&lt;td&gt;0&lt;/td&gt;&lt;td&gt;&amp;nbsp;&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;15&lt;/td&gt;&lt;td&gt;1.000031&lt;/td&gt;&lt;td&gt;0.999982&lt;/td&gt;&lt;td&gt;1&lt;/td&gt;&lt;td&gt;0.000044&lt;/td&gt;&lt;/tr&gt;
+&lt;tr class="tb"&gt;&lt;td colspan=4&gt;log sum:&lt;/td&gt;&lt;td&gt;0.454005&lt;/td&gt;&lt;tr&gt;
+&lt;/table&gt;
+
+&lt;p&gt;With 15 iterations, this algorithm provides roughly 15 bits of accuracy.
+The result above is not exact&amp;mdash;it should be -0.454032&amp;mdash;because
+the final product (the remainder) is .999982, not 1.
+Unfortunately, we don't know the log of the remainder, but it can be approximated.
+While Biggs used a simple linear approximation in the 1600s,
+the 8087 uses a ratio of polynomials to
+provide more accuracy.
+This approximation, called a Padé approximation, will be described in detail below.&lt;/p&gt;
+&lt;p&gt;The 8087's algorithm uses a variety of additional techniques to provide more accuracy.
+First, to minimize rounding error, the log terms are summed starting with the smallest.
+Inconveniently, the algorithm above generates the largest terms first, as can be seen
+from the table.
+The 8087's solution is to first generate all the quotient bits and store them in a
+special CORDIC shift
+register. (This is the pseudo-division step.)
+Next, the quotient bits are shifted out in reverse order, so the log constants are added
+starting with the smallest. (This is the pseudo-multiplication step.)
+The 8087 has a special 16-bit shift register to support the bitwise transcendental operations.&lt;/p&gt;
+&lt;p&gt;While the table above shows floating-point values, the logarithm algorithm uses
+integer math internally since it is much faster.
+The fractional numbers are represented by fixed-point values.
+However, note that the constants get smaller at each step, roughly by a factor of two.
+To counteract this, each constant is scaled by 2&lt;sup&gt;i&lt;/sup&gt;, so the constants take advantage
+of the full 67 bits.
+The base-10 analogy is that instead of using 0.000044 as the last log constant in the table,
+0.440269 is used, scaled by 10&lt;sup&gt;4&lt;/sup&gt; to get four more digits of precision.&lt;/p&gt;
+&lt;p&gt;Similarly, since the product rapidly converges to 1, storing the product as-is would waste
+much of the precision. (In the table, .999982 only has two useful digits; it's similar
+in the binary representation.)
+The solution is to store &lt;code&gt;1-product&lt;/code&gt; instead of &lt;code&gt;product&lt;/code&gt;, so the values converge to 0.
+As with the constants, the values are scaled by 2&lt;sup&gt;i&lt;/sup&gt;, so the full precision
+is available.
+The base-10 analogy is that instead of having 0.999982 as the last product, the
+remainder &lt;code&gt;1-product&lt;/code&gt; is used (0.000018), but scaled by 10&lt;sup&gt;4&lt;/sup&gt; so it
+becomes 0.175305, stored with four more digits of precision.
+The drawback of this scaling is that the algorithm becomes much harder to explain.
+One needs to mentally keep track of the scaling factors, because they are not
+physically stored anywhere.
+For example,
+if the algorithm adds two values, the mathematical meaning depends
+on the scaling factors of the two values at that point.&lt;/p&gt;
+&lt;p&gt;The last optimization that I'll describe is that the starting loop value &lt;code&gt;i&lt;/code&gt; is selected based on the
+size of the argument. If the initial argument is already close to 1, many of the initial
+factors can be skipped, speeding up the process accordingly.
+(This is one reason why the time to compute a logarithm on the 8087 is highly variable.)&lt;/p&gt;
+&lt;h2&gt;The 8087's logarithm microcode&lt;/h2&gt;
+&lt;p&gt;Like most of the 8087's instructions, the logarithm instructions are implemented in microcode.
+In this section, I'll show the microcode and explain how it works. 
+A flowchart&lt;span id="fnref:flowchart"&gt;&lt;a class="ref" href="#fn:flowchart"&gt;13&lt;/a&gt;&lt;/span&gt; provides a high-level view.
+I've annotated the microcode listing if you want lower-level details.&lt;/p&gt;
+&lt;p&gt;The 8087 has two logarithm instructions.
+The first instruction, &lt;code&gt;FYL2X&lt;/code&gt;, computes the base-2 logarithm of the value &lt;code&gt;X&lt;/code&gt; and multiplies
+the result by &lt;code&gt;Y&lt;/code&gt;.
+Why is the result multiplied by the constant &lt;code&gt;Y&lt;/code&gt;?
+The direct motivation is that the result of a log operation is usually multiplied
+by something. (For instance, if you want the log in a base other than 2, you'd
+multiply by a constant to change base.)
+The book &lt;a href="https://link.amazon/B0i2C431s"&gt;The 8087 Primer&lt;/a&gt; mentions a less obvious
+reason: performing the multiplication inside the instruction provides more precision,
+since it happens before the result gets rounded.
+Looking at the microcode, I noticed a third reason: the internal multiplication skips
+the special-case code, so it is a few cycles faster.&lt;/p&gt;
+&lt;p&gt;The second logarithm instruction, &lt;code&gt;FYL2XP1&lt;/code&gt;, returns the base-2
+logarithm of &lt;code&gt;X+1&lt;/code&gt; (also multiplying by &lt;code&gt;Y&lt;/code&gt;). 
+This instruction may seem redundant, but there is a good reason for it.
+Many calculations involve logarithms of values near 1, but the floating-point precision of
+a value near 1 is much smaller than the precision near 0.&lt;span id="fnref:fyl2xp1accuracy"&gt;&lt;a class="ref" href="#fn:fyl2xp1accuracy"&gt;14&lt;/a&gt;&lt;/span&gt;
+Thus, it is better to pass a value near 0 to &lt;code&gt;FYL2XP1&lt;/code&gt; than passing a value near 1 to &lt;code&gt;FYL2X&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Most of the microcode is shared between the two logarithm instructions.
+First, I'll explain the standard &lt;code&gt;FYL2X&lt;/code&gt; logarithm, and then I'll explain the
+specialized &lt;code&gt;FYL2XP1&lt;/code&gt; code.
+The two instructions have almost the same opcodes, distinguished by bit 3.
+At micro-instruction &lt;code&gt;#1259&lt;/code&gt;, the microcode tests this bit to determine which code path to use.
+Why bit 3?
+The subtraction and division instructions have a "reverse" bit that reverses the
+arguments, selecting either A-B or B-A. This is useful since the 8087 is a stack-based machine,
+so the top-of-stack value is one of the arguments.
+If subtraction and division only operated in one order, programmers would often
+find that the wrong value was on the top of the stack and would need additional
+instructions to swap the values on the stack.
+To support this, the 8087 has circuitry to test the reverse bit of the
+instruction&amp;mdash;bit 3&amp;mdash;so the microcode can take different paths based on this bit.
+The &lt;code&gt;FYL2X&lt;/code&gt; and &lt;code&gt;FYL2XP1&lt;/code&gt; instructions take advantage of this circuitry at &lt;code&gt;#1259&lt;/code&gt;.&lt;/p&gt;
+&lt;style&gt;
+  pre.microcode {font-family: courier, fixed; padding: 10px; background-color: #f5f5f5; display:inline-block;border:none;font-size:90%; height: 200px; overflow-y: scroll; resize:vertical;}
+  pre.microcode span {color: green; font-style:italic; font-family: sans-serif; font-size: 90%;}
+&lt;/style&gt;
+
+&lt;pre class="microcode" style="height:250px"&gt;
+FYL2X, FYL2XP1:
+#1257 st(0) -&gt; tmpA        &lt;span&gt;get argument&lt;/span&gt;
+#1258 1 -&gt; expConv         &lt;span&gt;initialize exponent converter&lt;/span&gt;
+#1259 jmp #1285 if reverse bit &lt;span&gt;jump if FYL2XP1&lt;/span&gt;
+#1260 constant -&gt; Breg/rnd &lt;span&gt;sqrt(2)&lt;/span&gt;
+#1261 adder: tmpA:frac - Breg cin=1 &lt;span&gt;compare arg to sqrt(2)&lt;/span&gt;
+#1262 jmp #1271 if not adder pos &lt;span&gt;jump for significand &lt; sqrt(2) case&lt;/span&gt;
+#1263 jmp #1284 if not Sum register is zero &lt;span&gt;jump to 1310 significand &gt; sqrt(2) via 1284&lt;/span&gt;
+#1264 call EXP_TO_FLOAT    &lt;span&gt;significand == sqrt(2) case&lt;/span&gt;
+#1265 expconst 0x3ffe      &lt;span&gt;assemble the constant 0.5&lt;/span&gt;
+#1266 high bit -&gt; tmpA:frac
+#1267 expConst -&gt; tmpA:sign,exp
+#1268 call ADD/SUB         &lt;span&gt;add .5 to the result for the sqrt&lt;/span&gt;
+#1269 tmpA:frac -&gt; tmpC
+#1270 jmp END_FYL2X        &lt;span&gt;finish up&lt;/span&gt;
+#1271 shift tmpA:frac L 0 bytes, 1 bits &lt;span&gt;significand &lt; sqrt(2) case&lt;/span&gt;
+#1272 shift L -&gt; sumreg:frac,rnd &lt;span&gt;sumreg = significand * 2&lt;/span&gt;
+#1273 jmp #1277 if not Sum register is zero &lt;span&gt;jump if not exact power of 2&lt;/span&gt;
+#1274 call EXP_TO_FLOAT    &lt;span&gt;convert exponent to float&lt;/span&gt;
+#1275 xchg tmp
+#1276 jmp #1269
+#1277 call NORMALIZE_INT   &lt;span&gt;significand &lt; sqrt(2) case&lt;/span&gt;
+#1278 tmpA:frac -&gt; Breg/rnd &lt;span&gt;Breg = argument&lt;/span&gt;
+#1279 adder: shiftcount + 0 cin=1
+#1280 sumreg:frac -&gt; tmpA:frac &lt;span&gt;tmpA:frac = norm shift + 1&lt;/span&gt;
+#1281 shift L -&gt; sumreg:frac,sign,rnd &lt;span&gt;sumreg = significand - .5&lt;/span&gt;
+#1282 call DIV_INT         &lt;span&gt;compute (arg - .5) / arg&lt;/span&gt;
+#1283 jmp #1310
+#1284 jmp #1313            &lt;span&gt;jump to significand &gt; sqrt(2) path&lt;/span&gt;
+#1285 expconst 0x3fff      &lt;span&gt;FYL2XP1 path&lt;/span&gt;
+#1286 tmpA:exp -&gt; Breg
+#1287 jmp END_FYL2X if tmpA:tag ZERO &lt;span&gt;handle 0 as a special case&lt;/span&gt;
+#1288 expConst -&gt; tmpB:exp
+#1289 adder: tmpB:exp - Breg cin=1
+#1290 call CREATE_DENORM   &lt;span&gt;shift before adding 1&lt;/span&gt;
+#1291 zero -&gt; st(0)        &lt;span&gt;Use 0 as argument's exponent&lt;/span&gt;
+#1292 tmpA:frac -&gt; tmpC    &lt;span&gt;Store argument in tmpC&lt;/span&gt;
+#1293 jmp #1311 if tmpA sign &lt;span&gt;if argument is positive...&lt;/span&gt;
+#1294 adder: zero + Breg cin=0, roundmode, 1 -&gt; bit63 &lt;span&gt;add 1 by setting high bit&lt;/span&gt;
+#1295 sumreg:frac,rnd -&gt; Breg/rnd
+#1296 tmpA:frac -&gt; sumreg:frac,rnd
+#1297 call DIV_INT         &lt;span&gt;compute x / (x+1)&lt;/span&gt;
+#1298 sumreg:frac,rnd -&gt; tmpC &lt;span&gt;result in tmpC for CORDIC loop&lt;/span&gt;
+#1299 zero -&gt; Breg
+#1300 jmp #1308 if reg bit 63
+#1301 shift sumreg:frac,rnd L 0 bytes, 1 bits &lt;span&gt;normalize by shifting left&lt;/span&gt;
+#1302 shift L -&gt; tmpC
+#1303 1 -&gt; Breg
+#1304 adder: shiftcount + Breg cin=0 &lt;span&gt;increment shiftcount&lt;/span&gt;
+#1305 sumreg:frac -&gt; shiftcount
+#1306 jmp #1308 if not exponent[6:14] != 0 &lt;span&gt;jump if value very small&lt;/span&gt;
+#1307 sumreg:frac -&gt; expConv &lt;span&gt;will adjust exponent later&lt;/span&gt;
+#1308 tmpA:exp -&gt; sumreg:frac
+#1309 jmp #1336            &lt;span&gt;go to regular CORDIC loop&lt;/span&gt;
+#1310 jmp #1321
+#1311 zero -&gt; Breg/rnd     &lt;span&gt;negative argument: 0 adjustment&lt;/span&gt;
+#1312 jmp #1308
+#1313 adder: tmpA:exp + 0 cin=1 &lt;span&gt;significand &gt; sqrt(2) case&lt;/span&gt;
+#1314 sumreg:frac -&gt; tmpA:exp &lt;span&gt;inc tmpA exp&lt;/span&gt;
+#1315 shift tmpA:frac R 0 bytes, 1 bits
+#1316 shift R -&gt; Breg/rnd  &lt;span&gt;Breg = tmpA shifted right one bit&lt;/span&gt;
+#1317 high bit -&gt; tmpB:frac &lt;span&gt;tmpB = 1&lt;/span&gt;
+#1318 adder: tmpB:frac - Breg cin=1, roundmode &lt;span&gt;1 - (aligned) significand&lt;/span&gt;
+#1319 1 -&gt; tmpA sign
+#1320 zero -&gt; tmpA:frac    &lt;span&gt;tmpA frac = 0 (no shift on this path)&lt;/span&gt;
+#1321 sumreg:frac,rnd -&gt; tmpC &lt;span&gt;tmpC = 1 - arg significand&lt;/span&gt;
+#1322 call EXP_TO_FLOAT    &lt;span&gt;tmpB = tmpA:exp as a float&lt;/span&gt;
+#1323 tmpB -&gt; st(0)        &lt;span&gt;put on top of stack&lt;/span&gt;
+#1324 tmpC -&gt; sumreg:frac,rnd &lt;span&gt;see if 1-arg rounded to zero&lt;/span&gt;
+#1325 jmp #1330 if not Sum register is zero
+#1326 NaN -&gt; shiftcount    &lt;span&gt;all 1's (63) to shiftcount&lt;/span&gt;
+#1327 shift tmpC L 7 bytes, 7 bits &lt;span&gt;shift left by 63: use rounding bits&lt;/span&gt;
+#1328 shiftcount -&gt; Breg/rnd &lt;span&gt;Breg holds shiftcount&lt;/span&gt;
+#1329 jmp #1333
+#1330 call NORMALIZE_INT   &lt;span&gt;Align 1 - significand&lt;/span&gt;
+#1331 adder: tmpA:frac + Breg cin=0 &lt;span&gt;div shift (if any) + norm shift&lt;/span&gt;
+#1332 sumreg:frac -&gt; shiftcount &lt;span&gt;and put in shiftcount&lt;/span&gt;
+#1333 shift L -&gt; tmpC      &lt;span&gt;tmpC = normalized 1 - significand&lt;/span&gt;
+#1334 adder: tmpA:exp - Breg cin=1
+#1335 tmpA:frac -&gt; Breg    &lt;span&gt;div shift (if any)&lt;/span&gt;
+#1336 expconst 0x3ff0
+#1337 adder: sumreg:frac - Breg cin=1 &lt;span&gt;subtract shift value&lt;/span&gt;
+#1338 sumreg:frac -&gt; tmpA:exp &lt;span&gt;and update exponent&lt;/span&gt;
+#1339 expConst -&gt; Breg     &lt;span&gt;compare (biased) exponent with 3ff0&lt;/span&gt;
+#1340 adder: tmpA:exp - Breg cin=1 &lt;span&gt;exponent - 3ff0&lt;/span&gt;
+#1341 jmp #1345 if adder pos &lt;span&gt;if exponent is very small...&lt;/span&gt;
+#1342 adder: tmpA:exp + 0 cin=1 &lt;span&gt;increment exponent&lt;/span&gt;
+#1343 sumreg:frac -&gt; tmpA:exp
+#1344 jmp #1370            &lt;span&gt;and skip the CORDIC loop&lt;/span&gt;
+#1345 sumreg:frac -&gt; loopcounter &lt;span&gt;initialize CORDIC loop counter&lt;/span&gt;
+#1346 expconst 0x3ffe      &lt;span&gt;constant to unbias exponent&lt;/span&gt;
+#1347 tmpA:exp -&gt; Breg     &lt;span&gt;get exponent&lt;/span&gt;
+#1348 expConst -&gt; tmpB:frac
+#1349 adder: tmpB:frac - Breg cin=1 &lt;span&gt;calculate unbiased exponent&lt;/span&gt;
+#1350 sumreg:frac -&gt; shiftcount &lt;span&gt;and use as shift count&lt;/span&gt;
+#1351 expconst 0x0010
+#1352 shift tmpC R count byte bit &lt;span&gt;shift value based on exponent&lt;/span&gt;
+#1353 tmpC -&gt; Breg/rnd
+#1354 adder: shift R + Breg cin=0, roundmode
+#1355 sumreg sign -&gt; cordic, shl &lt;span&gt;store first quotient bit in shift reg&lt;/span&gt;
+#1356 jmp #1359 if not sumreg[64] &lt;span&gt;skip if quotient bit 0&lt;/span&gt;
+#1357 sumreg:frac,rnd -&gt; tmpC &lt;span&gt;otherwise update current value&lt;/span&gt;
+#1358 expAdj--             &lt;span&gt;update expAdj to adjust exponent at end&lt;/span&gt;
+#1359 jmp #1360            &lt;span&gt;pointless jump?&lt;/span&gt;
+#1360 shift tmpC R loopcount &lt;span&gt;CORDIC pseudo-divide&lt;/span&gt;
+#1361 shift R -&gt; Breg/rnd, 1 -&gt; bit63
+#1362 adder: tmpC + Breg cin=0, roundmode &lt;span&gt;add to calculate term product&lt;/span&gt;
+#1363 sumreg sign -&gt; cordic, shl &lt;span&gt;store quotient bit in shift register&lt;/span&gt;
+#1364 jmp #1366 if not sumreg[64] &lt;span&gt;skip if quotient bit 0&lt;/span&gt;
+#1365 sumreg:frac,rnd -&gt; tmpC &lt;span&gt;otherwise update current value&lt;/span&gt;
+#1366 shift tmpC L 0 bytes, 1 bits &lt;span&gt;multiply value by 2 to scale&lt;/span&gt;
+#1367 shift L -&gt; tmpC
+#1368 jmp #1359 if not const latch zero &lt;span&gt;loop if counter not zero&lt;/span&gt;
+#1369 expConst -&gt; shiftcount
+#1370 0 -&gt; constSel
+#1371 except:precision     &lt;span&gt;set precision exception&lt;/span&gt;
+#1372 jmp #1376 if exponent[6:14] != 0
+#1373 tmpC -&gt; sumreg:frac,sign,rnd &lt;span&gt;very small residual so skip most of Padé&lt;/span&gt;
+#1374 NaN -&gt; Breg/rnd      &lt;span&gt;divide by constant 1.5&lt;/span&gt;
+#1375 jmp #1395
+#1376 tmpC -&gt; tmpB:frac    &lt;span&gt;compute Padé approximation&lt;/span&gt;
+#1377 tmpC -&gt; Breg/rnd
+#1378 call MUL_INT         &lt;span&gt;square residual (x)&lt;/span&gt;
+#1379 shift sumreg:frac,rnd R count byte bit
+#1380 shift R -&gt; Breg/rnd  &lt;span&gt;Breg = .5*x^2 (scaled)&lt;/span&gt;
+#1381 adder: tmpC - Breg cin=1, roundmode
+#1382 shift tmpC R count byte bit
+#1383 sumreg:frac,rnd -&gt; tmpC &lt;span&gt;tmpC = x - .5x^2&lt;/span&gt;
+#1384 NaN -&gt; tmpA:frac     &lt;span&gt;tmpA = 1.5 (NaN = top two bits set)&lt;/span&gt;
+#1385 shift R -&gt; Breg/rnd  &lt;span&gt;Breg = x (unscaled)&lt;/span&gt;
+#1386 adder: tmpA:frac - Breg cin=1, roundmode &lt;span&gt;1.5 - x&lt;/span&gt;
+#1387 shift sumreg:frac,rnd L 0 bytes, 1 bits &lt;span&gt;times 2&lt;/span&gt;
+#1388 shift L -&gt; sumreg:frac,sign,rnd &lt;span&gt;sumreg = 3 - 2x&lt;/span&gt;
+#1389 shift tmpC R count byte bit
+#1390 shift R -&gt; Breg/rnd  &lt;span&gt;Breg = x - .5x^2 (unscaled)&lt;/span&gt;
+#1391 adder: sumreg:sign,frac,rnd - Breg cin=1, roundmode &lt;span&gt;(3-2x) - (x-.5x^2)&lt;/span&gt;
+#1392 shift sumreg:sign,frac,rnd R 0 bytes, 1 bits &lt;span&gt;scale&lt;/span&gt;
+#1393 shift R -&gt; Breg/rnd  &lt;span&gt;Breg = (3-2x) - (x-.5x^2)&lt;/span&gt;
+#1394 tmpC -&gt; sumreg:frac,sign,rnd &lt;span&gt;sumreg = x - .5x^2&lt;/span&gt;
+#1395 call DIV_INT         &lt;span&gt;divide sumreg by Breg&lt;/span&gt;
+#1396 sumreg:frac,rnd -&gt; Breg/rnd
+#1397 constant -&gt; tmpB:frac &lt;span&gt;constant 3/ln(2)&lt;/span&gt;
+#1398 call MUL_INT         &lt;span&gt;multiply by constant&lt;/span&gt;
+#1399 shift sumreg:frac,rnd L 0 bytes, 1 bits &lt;span&gt;multiply by 2 to rescale&lt;/span&gt;
+#1400 shift L -&gt; sumreg:frac,rnd &lt;span&gt;and store log(x) approx in sumreg&lt;/span&gt;
+#1401 #15 -&gt; loopcounter   &lt;span&gt;set up loop counter for pseudo-multiplication&lt;/span&gt;
+#1402 jmp #1405 if not cordic[0] &lt;span&gt;loop: if CORDIC bit set in shift register...&lt;/span&gt;
+#1403 log const -&gt; Breg/rnd &lt;span&gt;get CORDIC log constant&lt;/span&gt;
+#1404 adder: sumreg:frac,rnd + Breg cin=0, roundmode &lt;span&gt;add to result&lt;/span&gt;
+#1405 cordic shr           &lt;span&gt;shift CORDIC shift register&lt;/span&gt;
+#1406 shift sumreg:sign,frac,rnd R 0 bytes, 1 bits &lt;span&gt;shift right to scale&lt;/span&gt;
+#1407 jmp #1410 if cordic==0 &lt;span&gt;exit if CORDIC shift register is all zeros&lt;/span&gt;
+#1408 shift R -&gt; sumreg:frac,sign,rnd
+#1409 jmp #1402 if not const latch zero &lt;span&gt;loop if loop counter not zero&lt;/span&gt;
+#1410 jmp #1414 if not sumreg[64] &lt;span&gt;if overflow bit of result set...&lt;/span&gt;
+#1411 shift sumreg:sign,frac,rnd R 0 bytes, 1 bits &lt;span&gt;shift right to make result fit&lt;/span&gt;
+#1412 shift R -&gt; sumreg:frac,rnd
+#1413 expAdj--             &lt;span&gt;and adjust exponent by 1&lt;/span&gt;
+#1414 call NORMALIZE_INT   &lt;span&gt;normalize the result&lt;/span&gt;
+#1415 shift L -&gt; tmpC      &lt;span&gt;tmpC = normalized significand&lt;/span&gt;
+#1416 adder: tmpA:exp - Breg cin=1 &lt;span&gt;adjust exponent of result for scale factors&lt;/span&gt;
+#1417 expAdj -&gt; Breg
+#1418 adder: sumreg:frac - Breg cin=1
+#1419 adder: sumreg:frac + 0 cin=1
+#1420 sumreg:frac -&gt; tmpA:exp &lt;span&gt;tmpA:exp = tmpA:exp - Breg - expAdj + 1&lt;/span&gt;
+#1421 st(0) -&gt; tmpB        &lt;span&gt;get exponent of original argument&lt;/span&gt;
+#1422 jmp #1446 if tmpB:tag ZERO &lt;span&gt;if nonzero, add to the logarithm...&lt;/span&gt;
+#1423 tmpA:exp -&gt; Breg
+#1424 adder: tmpB:exp - Breg cin=1
+#1425 sumreg:frac -&gt; expConv
+#1426 sumreg:frac -&gt; shiftcount &lt;span&gt;to add, must shift tmpC to line up&lt;/span&gt;
+#1427 jmp #1431 if exponent[6:14] != 0
+#1428 zero -&gt; Breg
+#1429 shift tmpC L 0 bytes, 0 bits
+#1430 jmp #1435
+#1431 shift tmpC R count byte bit &lt;span&gt;shift tmpC to compute the sticky bit&lt;/span&gt;
+#1432 shift R -&gt; Breg
+#1433 shift tmpC L ~count byte bit
+#1434 NOP
+#1435 rounding(h) -&gt; Breg[grs] &lt;span&gt;get the rounding bits&lt;/span&gt;
+#1436 jmp #1439 if unsigned sub &lt;span&gt;check signs&lt;/span&gt;
+#1437 adder: tmpB:frac + Breg cin=0, roundmode &lt;span&gt;add if signs are equal&lt;/span&gt;
+#1438 jmp #1444
+#1439 adder: tmpB:frac - Breg cin=1, roundmode &lt;span&gt;subtract if signs are unequal&lt;/span&gt;
+#1440 call NORMALIZE_INT   &lt;span&gt;normalize the result&lt;/span&gt;
+#1441 adder: tmpB:exp - Breg cin=1
+#1442 sumreg:frac -&gt; tmpB:exp
+#1443 shift L -&gt; sumreg:frac,rnd &lt;span&gt;shift left to normalize&lt;/span&gt;
+#1444 sumreg:frac,rnd -&gt; tmpC &lt;span&gt;and store in tmpC&lt;/span&gt;
+#1445 tmpB:sign,exp -&gt; tmpA:sign,exp
+#1446 empty -&gt; SP(0) tag   &lt;span&gt;pop stack&lt;/span&gt;
+#1447 stackPtr++
+#1448 st(0) -&gt; tmpB        &lt;span&gt;get multiplier argument&lt;/span&gt;
+#1449 tmpABsign -&gt; tmpA sign &lt;span&gt;get sign of tmpA⋅tmpB&lt;/span&gt;
+#1450 jmp #1454 if not tmpB:tag ZERO &lt;span&gt;if multiplying by 0:&lt;/span&gt;
+#1451 tmpA sign -&gt; tmpB sign &lt;span&gt;return signed zero&lt;/span&gt;
+#1452 tmpB -&gt; st(0)        &lt;span&gt;store result in top of stack&lt;/span&gt;
+#1453 RNI                  &lt;span&gt;done: Run Next Instruction&lt;/span&gt;
+#1454 jmp #1459 if tmpA:tag ZERO &lt;span&gt;if log is 0, skip the multiply&lt;/span&gt;
+#1455 tmpC -&gt; Breg/rnd
+#1456 call MUL_INT         &lt;span&gt;multiply result by argument&lt;/span&gt;
+#1457 call MUL_END         &lt;span&gt;calculate exponent, etc.&lt;/span&gt;
+#1458 call NONNORMAL_RESULT if not exp normal &lt;span&gt;handle non-normal result&lt;/span&gt;
+#1459 tmpA -&gt; st(0)        &lt;span&gt;store the result&lt;/span&gt;
+#1460 RNI                  &lt;span&gt;done: Run Next Instruction&lt;/span&gt;
+&lt;/pre&gt;
+
+&lt;p&gt;Next, the &lt;code&gt;FYL2X&lt;/code&gt; path splits into four cases based on the
+input value:&lt;span id="fnref:significand"&gt;&lt;a class="ref" href="#fn:significand"&gt;15&lt;/a&gt;&lt;/span&gt; &lt;code&gt;significand = 1&lt;/code&gt;, &lt;code&gt;1 &amp;lt; significand &amp;lt; sqrt(2)&lt;/code&gt;,
+&lt;code&gt;significand = sqrt(2)&lt;/code&gt;, and &lt;code&gt;sqrt(2) &amp;lt; significand &amp;lt; 2&lt;/code&gt;.
+The comparison gets the constant &lt;code&gt;sqrt(2)&lt;/code&gt; from the constant ROM at &lt;code&gt;#1260&lt;/code&gt;.
+(The exponent of the floating-point value is ignored for this comparison; since the logarithm is
+base-2, the exponent can simply be added at the end.)&lt;/p&gt;
+&lt;p&gt;I'll start with the case 
+where &lt;code&gt;sqrt(2) &amp;lt; significand &amp;lt; 2&lt;/code&gt;, at address &lt;code&gt;#1313&lt;/code&gt;.
+First, the microcode does some shifts and adds to compute the first scaled remainder,
+&lt;code&gt;1-significand/2&lt;/code&gt;, and stores this in the &lt;code&gt;tmpC&lt;/code&gt; register.
+Next, at &lt;code&gt;#1322&lt;/code&gt;, a microcode subroutine that I call &lt;code&gt;EXP_TO_FLOAT&lt;/code&gt; converts the argument's exponent into
+a floating-point number.&lt;span id="fnref:EXP_TO_FLOAT"&gt;&lt;a class="ref" href="#fn:EXP_TO_FLOAT"&gt;16&lt;/a&gt;&lt;/span&gt;
+This is more complicated than you might expect, since the exponent is a biased integer.
+It must be unbiased, normalized, and converted to a floating-point number with a
+different exponent.
+The microcode then stores the exponent on the stack for use at the end of the logarithm
+process.&lt;span id="fnref:exponent"&gt;&lt;a class="ref" href="#fn:exponent"&gt;17&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;h3&gt;Pseudo-division&lt;/h3&gt;
+&lt;p&gt;Next is the CORDIC pseudo-division code, which multiplies by the factors (using shift-and-add)
+and determines the quotient bits.
+The first step is determining how many CORDIC cycles to perform: the closer the starting
+value is to 1, the fewer cycles are needed.
+At &lt;code&gt;#1330&lt;/code&gt;, the micro-subroutine &lt;code&gt;NORMALIZE_INT&lt;/code&gt; is called on &lt;code&gt;1-significand&lt;/code&gt;;
+this subroutine determines how many leading zeros the value has, which indicates how
+small it is, and how many CORDIC cycles can be skipped.
+The normalized remainder is stored in temporary register &lt;code&gt;tmpC&lt;/code&gt; and the exponent
+is updated accordingly.
+If the remainder is less than 2&lt;sup&gt;-16&lt;/sup&gt;, it is too small for the CORDIC loop
+to matter, so the loop is skipped at &lt;code&gt;#1342&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;The heart of the CORDIC algorithm is the pseudo-division loop from address &lt;code&gt;#1359&lt;/code&gt; to &lt;code&gt;#1368&lt;/code&gt;.
+This loop does the shift-and-add, stores the resulting quotient bit in the CORDIC shift register,
+and updates the &lt;code&gt;tmpC&lt;/code&gt; register if 1 has not been reached yet.
+The loop continues until the loop counter reaches 0.
+(The first CORDIC cycle is handled separately from &lt;code&gt;#1345&lt;/code&gt; to &lt;code&gt;#1358&lt;/code&gt;.&lt;span id="fnref:separately"&gt;&lt;a class="ref" href="#fn:separately"&gt;18&lt;/a&gt;&lt;/span&gt;)
+This loop takes advantage of hardware features:
+the CORDIC shift register stores the quotient bits and
+the special loop counter automatically decrements each cycle.&lt;/p&gt;
+&lt;h3&gt;The Padé approximation&lt;/h3&gt;
+&lt;p&gt;After performing the CORDIC pseudo-division loop, the algorithm is left with a small
+remainder.
+Handling this remainder is the key to the accuracy of the logarithm;
+the CORDIC algorithm provides accuracy of about 2&lt;sup&gt;-16&lt;/sup&gt;, but handling the remainder
+improves the accuracy to about 2&lt;sup&gt;-64&lt;/sup&gt;.&lt;span id="fnref:accuracy"&gt;&lt;a class="ref" href="#fn:accuracy"&gt;19&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;p&gt;As described earlier, the logarithm of the remainder needs to be added to the result.
+The 8087 uses a complicated logarithm approximation,
+a ratio of polynomials called a
+&lt;a href="https://en.wikipedia.org/wiki/Pad%C3%A9_approximant"&gt;Padé approximation&lt;/a&gt;.
+(These approximations form a family; the 8087 uses the [2,2] approximation, which uses
+x&lt;sup&gt;2&lt;/sup&gt; in the numerator and denominator.)&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/equation.jpg"&gt;&lt;img alt="The Padé [2,2] approximation for ln(1-x) is (-6x+3x2)/(6-6x+x2)." class="hilite" height="51" src="https://static.righto.com/images/8087-log/equation-w200.jpg" title="The Padé [2,2] approximation for ln(1-x) is (-6x+3x2)/(6-6x+x2)." width="200" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The Padé [2,2] approximation for ln(1-x) is (-6x+3x&lt;sup&gt;2&lt;/sup&gt;)/(6-6x+x&lt;sup&gt;2&lt;/sup&gt;).&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;The approximation above is expensive to calculate, requiring squaring, division, and
+multiplication, all slow operations.
+For a typical&lt;span id="fnref:typical"&gt;&lt;a class="ref" href="#fn:typical"&gt;20&lt;/a&gt;&lt;/span&gt; logarithm, this approximation takes about 38% of the instruction's total time, but
+it is worthwhile due to the massive increase in accuracy of the result.&lt;/p&gt;
+&lt;p&gt;The microcode to compute the Padé approximation is from &lt;code&gt;#1376&lt;/code&gt; to &lt;code&gt;#1398&lt;/code&gt;.
+This microcode is rather confusing, since it uses the formula below, which
+looks like a mess, but it is algebraically equivalent to the Padé formula
+above and is slightly faster to calculate.
+It avoids multiplying by 6, instead using
+quick shifts to multiply by 2 or 0.5.
+The value on the right, &lt;code&gt;3/ln(2)&lt;/code&gt;, is a constant stored in the ROM; multiplying by this
+constant both provides the factor of 3 for the multiplication by 6, and converts from
+the Padé approximation's natural logarithm (base e) to the desired base-2 logarithm.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/equation2.jpg"&gt;&lt;img alt="How the 8087 computes the Padé approximation. This equation is a rearrangement of the previous equation." class="hilite" height="55" src="https://static.righto.com/images/8087-log/equation2-w360.jpg" title="How the 8087 computes the Padé approximation. This equation is a rearrangement of the previous equation." width="360" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;How the 8087 computes the Padé approximation. This equation is a rearrangement of the previous equation.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;In more detail, at &lt;code&gt;#1378&lt;/code&gt;,
+the integer multiplication routine &lt;code&gt;MUL_INT&lt;/code&gt; multiplies x by itself to compute x&lt;sup&gt;2&lt;/sup&gt;.
+The shifter and adder compute &lt;code&gt;x-.5x&lt;sup&gt;2&lt;/sup&gt;&lt;/code&gt;, a value used in the numerator and the
+denominator.
+There's an interesting trick to obtain the constant 1.5; since this is 1 + 1/2, it is
+represented by setting the top two bits.
+Coincidentally,
+an NaN (Not-a-Number) value also has the top two bits set, so the
+circuit that generates an NaN significand is reused to obtain 1.5.&lt;span id="fnref:nan"&gt;&lt;a class="ref" href="#fn:nan"&gt;21&lt;/a&gt;&lt;/span&gt;
+The fixed-point division subroutine &lt;code&gt;DIV_INT&lt;/code&gt;&lt;span id="fnref:DIV_INT"&gt;&lt;a class="ref" href="#fn:DIV_INT"&gt;22&lt;/a&gt;&lt;/span&gt; divides the numerator by the denominator.
+The result is multiplied by &lt;code&gt;3/ln(2)&lt;/code&gt;&lt;span id="fnref:constant"&gt;&lt;a class="ref" href="#fn:constant"&gt;23&lt;/a&gt;&lt;/span&gt; using the subroutine &lt;code&gt;MUL_INT&lt;/code&gt;.
+As an optimization, most of the calculation is skipped at &lt;code&gt;#1372&lt;/code&gt; if &lt;code&gt;x&lt;/code&gt; is very small.&lt;span id="fnref:small"&gt;&lt;a class="ref" href="#fn:small"&gt;24&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
+&lt;h3&gt;Pseudo-multiplication&lt;/h3&gt;
+&lt;p&gt;After the approximate logarithm of the remainder is computed, the
+microcode
+performs the "pseudo-multiplication" loop,
+adding the appropriate log constants from the ROM to form the logarithm.
+For a typical logarithm, this loop takes about 16% of the total time.
+This code, from &lt;code&gt;#1401&lt;/code&gt; to &lt;code&gt;#1409&lt;/code&gt;, is simpler than pseudo-division:
+it checks the quotient bit and adds the associated constant
+&lt;code&gt;log&lt;sub&gt;2&lt;/sub&gt;(1+2&lt;sup&gt;k&lt;/sup&gt;)&lt;/code&gt; if the quotient bit is set.&lt;/p&gt;
+&lt;p&gt;Like the pseudo-division process, this process takes advantage of some specialized hardware:
+the CORDIC shift register that holds the quotient bits, and the loop counter that
+controls the looping.
+One important feature of the CORDIC shift register is that quotient
+bits are extracted in the reverse order from when they were inserted (i.e., last-in-first-out).
+Thus, the smallest logarithm values are summed first, minimizing rounding error.
+The code doesn't need to index into the constant ROM: the hardware automatically extracts
+the right constant based on the value of the loop counter and type of instruction that
+is executing.
+As an optimization, the loop ends early if the shift register is empty, since there
+are no more values to add.&lt;/p&gt;
+&lt;h3&gt;Finishing up&lt;/h3&gt;
+&lt;p&gt;At this point, the logarithm of the significand has been computed, but much work remains
+to be done (17% of the cycles for a typical operation).
+The CORDIC algorithm produces a fixed-point result, which must be converted to floating point.
+Next, the exponent of the original argument must be added in.
+Because this is a floating-point addition, it requires a lot of
+manipulation&amp;mdash;shifting the values to align them, determining if the unsigned values are added or subtracted, handing rounding, and normalizing the results&amp;mdash;24 micro-instructions in total
+(&lt;code&gt;#1421&lt;/code&gt; to &lt;code&gt;#1444&lt;/code&gt;).
+As an optimization, the microcode skips this addition if the original exponent was zero.&lt;/p&gt;
+&lt;p&gt;Recall that the &lt;code&gt;FYL2X&lt;/code&gt; instruction multiplies the result by the &lt;code&gt;Y&lt;/code&gt; argument; this
+takes place next, using micro-subroutines &lt;code&gt;MUL_INT&lt;/code&gt;, &lt;code&gt;MUL_END&lt;/code&gt;, and &lt;code&gt;NONNORMAL_RESULT&lt;/code&gt;
+(if the result is an extremely small denormalized value).
+Yet another optimization skips the multiplication if either the logarithm or &lt;code&gt;Y&lt;/code&gt; is zero,
+but ensures that zero has the proper sign, since the 8087 implements both positive and
+negative zero.
+The result is put on the stack, and the logarithm instruction is finally finished.&lt;/p&gt;
+&lt;h3&gt;Special cases for accuracy&lt;/h3&gt;
+&lt;p&gt;I've described the main logarithm path above, but there are three more paths.
+The case where &lt;code&gt;1 &amp;lt; significand &amp;lt; sqrt(2)&lt;/code&gt; needs special handling to avoid losing
+precision for complicated reasons.&lt;span id="fnref:truncation"&gt;&lt;a class="ref" href="#fn:truncation"&gt;25&lt;/a&gt;&lt;/span&gt;
+(The short explanation is that computing &lt;code&gt;1-x&lt;/code&gt; loses precision if &lt;code&gt;x&lt;/code&gt; is close to 1,
+so this must be avoided. As a decimal example, if you have 3 digits of accuracy, 1-.999
+yields 0.001, which has just one digit of accuracy.)
+The solution is to apply the CORDIC algorithm to the reciprocal of the significand and then
+negate the result.&lt;span id="fnref:range"&gt;&lt;a class="ref" href="#fn:range"&gt;26&lt;/a&gt;&lt;/span&gt;
+There's one more complication, though. Since the CORDIC algorithm uses &lt;code&gt;1-X&lt;/code&gt; instead of &lt;code&gt;X&lt;/code&gt;,
+the microcode computes &lt;code&gt;(X-1)/X&lt;/code&gt; (which equals &lt;code&gt;1-1/X&lt;/code&gt;) instead of computing &lt;code&gt;1-1/X&lt;/code&gt; directly,
+which again risks cancellation when &lt;code&gt;X&lt;/code&gt; is near 1.
+The point is that risks to accuracy lurk everywhere, but the microcode carefully
+avoids them.
+(This microcode starts at micro-address &lt;code&gt;#1277&lt;/code&gt;.)&lt;/p&gt;
+&lt;p&gt;The final two special cases are logarithms that are easy and exact: powers of two and
+powers with the square root of two.
+If the argument's significand is 1, then the
+argument is a power of 2, so the logarithm is simply the argument's exponent, avoiding
+all the calculations.
+The 8087 handles this specially as an optimization, with the
+microcode at &lt;code&gt;#1274&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;If the significand is sqrt(2), then the base-2 logarithm will be exactly .5 plus the
+argument's exponent.
+This case is handled similarly to the previous case, with
+code starting at &lt;code&gt;#1264&lt;/code&gt;.
+The difference is that the subroutine &lt;code&gt;ADD/SUB&lt;/code&gt; adds .5 to this value to yield the
+desired logarithm. (This is the same subroutine that is used for the 8087's floating-point
+addition and subtraction instructions, so it has a fair bit of overhead.)&lt;/p&gt;
+&lt;p&gt;One important thing about these two cases is that the result is exact.
+The 8087 has a curious feature, the precision exception, which is triggered whenever
+the result of an operation isn't mathematically exact, but must be rounded.
+(This is extremely common, so programmers usually ignore the precision exception.)
+The special cases above don't trigger the precision exception (at &lt;code&gt;#1370&lt;/code&gt;), while other
+logarithms do.&lt;/p&gt;
+&lt;h3&gt;FYL2XP1: log of x+1&lt;/h3&gt;
+&lt;p&gt;As mentioned earlier, the 8087 has a second logarithm instruction,
+&lt;code&gt;FYL2XP1&lt;/code&gt;, that computes the log of &lt;code&gt;X+1&lt;/code&gt;, providing more accuracy for logarithms near 1.
+This instruction uses most of the same microcode as the regular log instruction,
+but has separate code
+(starting at &lt;code&gt;#1285&lt;/code&gt;) to generate the input value for the CORDIC cycle.
+If &lt;code&gt;X&lt;/code&gt; is negative, the starting value for the CORDIC cycle is simply &lt;code&gt;-X&lt;/code&gt;.
+If &lt;code&gt;X&lt;/code&gt; is positive, the starting value is &lt;code&gt;X/(X+1)&lt;/code&gt;, for algebraic reasons.&lt;span id="fnref:fyl2xp1"&gt;&lt;a class="ref" href="#fn:fyl2xp1"&gt;27&lt;/a&gt;&lt;/span&gt;
+The microcode then rejoins the regular logarithm code at &lt;code&gt;#1336&lt;/code&gt; to perform the CORDIC loop
+and the rest of the computation.&lt;/p&gt;
+&lt;p&gt;Moreover, as described earlier, to improve precision, the END FYL2X algorithm uses the distance from
+1, scaled.
+Putting this together, the starting value turns out to be &lt;code&gt;x/(x+1)&lt;/code&gt; (scaled), which the microcode computes
+by calling the &lt;code&gt;DIV_INT&lt;/code&gt; subroutine at &lt;code&gt;#1297&lt;/code&gt;.
+The result is normalized, and then the microcode jumps to the &lt;code&gt;FYL2X&lt;/code&gt; microcode to
+run the CORDIC pseudo-division loop. From that point, the logarithm is computed as before.&lt;/p&gt;
+&lt;p&gt;The &lt;code&gt;FYL2XP1&lt;/code&gt; microcode handles one special case at &lt;code&gt;#1287&lt;/code&gt;. If the input &lt;code&gt;x&lt;/code&gt; is 0,
+a zero result is returned directly; since this value is exact, a precision exception
+is not triggered on this path.&lt;/p&gt;
+&lt;h2&gt;Conclusions&lt;/h2&gt;
+&lt;p&gt;The 8087 uses a surprisingly complicated algorithm to determine logarithms.
+While the underlying CORDIC-like algorithm is straightforward, the 8087's microcode is
+carefully designed to achieve as much accuracy as possible.
+This is largely due to the influence of William Kahan, who provided "strong guidance" to
+Intel's 8087 team, driving them to make the 8087 as mathematically correct as possible.
+In the
+&lt;a href="https://www.google.com/books/edition/The_8087_Primer/P7EmAAAAMAAJ"&gt;words&lt;/a&gt; of the 8087's
+architect: "We did not do as well as he wanted, but we did better than he expected."
+Kahan ended up receiving the &lt;a href="https://amturing.acm.org/award_winners/kahan_1023746.cfm"&gt;1989 Turing Award&lt;/a&gt; for his work on floating point.
+The 8087 itself was declared an &lt;a href="https://ethw.org/Milestones:Intel_8087_Math_Coprocessor,_1980"&gt;IEEE Milestone&lt;/a&gt; in 2023: "Its data types and arithmetic were the basis of the IEEE 754 Floating-Point Standard, and revolutionized computing."&lt;/p&gt;
+&lt;!--
+John Palmer was the principle architect of the 8087, while
+the design of the chip was led by Rafi Nave at Intel Israel.
+--&gt;
+
+&lt;p&gt;I plan to continue reverse-engineering the 8087 microcode;
+for updates, follow me on
+ Bluesky (&lt;a href="https://bsky.app/profile/righto.com"&gt;@righto.com&lt;/a&gt;),
+Mastodon (&lt;a href="https://oldbytes.space/@kenshirriff"&gt;@kenshirriff@oldbytes.space&lt;/a&gt;),
+or &lt;a href="http://www.righto.com/feeds/posts/default"&gt;RSS&lt;/a&gt;.
+I've been working on this with the members of the "Opcode Collective", especially Smartest Blob and Gloriouscow, who converted the
+ROM images to microcode data and extensively analyzed the contents.
+See the &lt;a href="https://github.com/a-mcego/granite/tree/main/tools/8087mc"&gt;8087 repository&lt;/a&gt; on GitHub for more.
+AI statement: Despite the presence of the em dash, no AI was used in the writing of this article (&lt;a href="https://www.righto.com/p/index.html#ai"&gt;details&lt;/a&gt;).
+The Opcode Collective used old-school ML to classify each ROM cell and extract the microcode from die images.&lt;/p&gt;
+&lt;h2&gt;Notes and references&lt;/h2&gt;
+&lt;div class="footnote"&gt;
+&lt;ol&gt;
+&lt;li id="fn:speedup"&gt;
+&lt;p&gt;Intel's &lt;a href="https://archive.org/details/8086familyusersm00inte/page/n16/mode/1up]"&gt;documentation&lt;/a&gt; provides a performance comparison of the 8087 versus floating-point operations emulated on the 8086.
+The performance of the emulated logarithm isn't given, but tangent was over 140 times faster
+on the 8087 and exponentiation was over 170 times faster, so logarithm should be similar.&amp;#160;&lt;a class="footnote-backref" href="#fnref:speedup" title="Jump back to footnote 1 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:complexity"&gt;
+&lt;p&gt;The 8087's logarithm instructions are the slowest instructions by far of all the 8087 instructions.
+The &lt;code&gt;FYL2X&lt;/code&gt; instruction takes 900 to 1100 clock cycles, while the &lt;code&gt;FYL2XP1&lt;/code&gt; instruction is
+slightly faster, taking 700 to 1000 cycles.
+The next slowest instruction is the partial arctangent &lt;code&gt;FPATAN&lt;/code&gt;, which takes 250 to 900 clock
+cycles.
+As far as code complexity, the logarithm algorithm is the largest microcode subroutine in the 
+8087, occupying
+190 micro-instructions of the chip's 1648 micro-instructions.
+This algorithm also calls many microcode subroutines.&amp;#160;&lt;a class="footnote-backref" href="#fnref:complexity" title="Jump back to footnote 2 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:bits"&gt;
+&lt;p&gt;Internally, the 8087 uses 80 bits to hold floating-point values: one bit for the sign,
+15 bits for the exponent, and 64 bits for the significand.
+However, the 8087 uses three extra low-order bits for rounding, called Guard, Round, and Sticky. These bits ensure that a value is always rounded in the right direction.
+Some parts of the datapath have additional bits for sign or overflow: the shifter is 68 bits wide, and the &lt;a href="https://www.righto.com/2026/06/intel-8087-adder-reverse-engineered.html"&gt;adder&lt;/a&gt; is 69 bits wide.
+For the most part, I'll ignore these extra bits and refer to the datapath as 64 bits wide.&amp;#160;&lt;a class="footnote-backref" href="#fnref:bits" title="Jump back to footnote 3 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:briggs"&gt;
+&lt;p&gt;Briggs' 1617 log table is available online: &lt;a href="https://archive.org/details/bim_early-english-books-1475-1640_logarithmorum-chilias-pr_briggs-henry_1617/mode/2up"&gt;Logarithmorum chilias prima&lt;/a&gt;.
+Briggs used a variety of techniques to generate the log tables, described in detail in
+&lt;a href="https://locomat.loria.fr/briggs1624/briggs1624doc.pdf"&gt;A reconstruction of the tables of
+Briggs’ &lt;i&gt;Arithmetica logarithmica&lt;/i&gt;
+(1624)&lt;/a&gt;.&amp;#160;&lt;a class="footnote-backref" href="#fnref:briggs" title="Jump back to footnote 4 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:radix"&gt;
+&lt;p&gt;How to efficiently perform the radix decomposition is a bit tricky, but Briggs has an
+example &lt;a href="https://archive.org/details/arithmeticalogar00brig/page/36/mode/1up"&gt;here&lt;/a&gt;.
+If, like me, you don't read Latin, Briggs' radix method is described in English
+in &lt;a href="https://locomat.loria.fr/briggs1624/briggs1624doc.pdf#page=21"&gt;A reconstruction of the tables of Briggs’ Arithmetica logarithmica&lt;/a&gt;.
+The process is very similar to long division: each step involves selecting the quotient
+digit q&lt;sub&gt;i&lt;/sub&gt;, multiplying the divisor by it, subtracting, and shifting.
+What makes this different from division is that the divisor is also updated at each step:
+the divisor is set to the current product of factors by adding in the value that was
+subtracted above.
+Thus, each step requires a multiplication of a multi-digit number by the single digit
+q&lt;sub&gt;i&lt;/sub&gt;, a subtraction, and an addition.
+It's a bit tedious, but reasonable to do by hand.&amp;#160;&lt;a class="footnote-backref" href="#fnref:radix" title="Jump back to footnote 5 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:volder"&gt;
+&lt;p&gt;Volder wrote two papers on CORDIC in 1959:
+&lt;a href="https://ieeexplore.ieee.org/document/5222693"&gt;The CORDIC Trigonometric Computing Technique&lt;/a&gt;
+and &lt;a href="https://dl.acm.org/doi/10.1145/1457838.1457886"&gt;The CORDIC Computing Technique&lt;/a&gt;.
+In 2000, he wrote a retrospective, &lt;a href="https://web.archive.org/web/20160304064804if_/http://late-dpedago.urv.cat/site_media/papers/fulltext_2.pdf"&gt;The Birth of CORDIC&lt;/a&gt;.
+The three papers describe the trigonometric algorithm in detail, but
+hyperbolic coordinates, logarithms, and exponentiation are mentioned without explanation.
+It is unclear what algorithm was used for logarithms, but it was probably the formula
+&lt;code&gt;ln(x) = 2 arctanh((x-1)/(x+1))&lt;/code&gt;, using CORDIC to compute the inverse hyperbolic tangent.
+This algorithm is completely different from the 8087's algorithm, although both
+share the underlying approach of shift-and-add with constants.&amp;#160;&lt;a class="footnote-backref" href="#fnref:volder" title="Jump back to footnote 6 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:8087cordic"&gt;
+&lt;p&gt;Intel sources describe the 8087's transcendental functions both as CORDIC and as
+pseudo-division/multiplication.
+In the paper &lt;a href="https://linkinghub.elsevier.com/retrieve/pii/0165607483901515"&gt;Implementation of Transcendental Functions on a Numerics Processor&lt;/a&gt;, 
+Rafi Nave, who led the 8087 design team in Israel, states that the 8087's CORDIC
+algorithms consist of the pseudo divide, the rational approximation, and the pseudo multiply.
+The 8087 &lt;a href="https://patents.google.com/patent/USRE33629E"&gt;patent&lt;/a&gt; says that the
+8087 uses "Cordic [sic] approximations of transcendental functions," explaining that
+"Cordic approximations are well known to the art and the general approach is to reduce the argument to create a very small remainder using pseudo-divides, to create a series of pseudo-quotients."
+W. Kahan, the floating-point expert behind the 8087, described the 8087's algorithms
+in &lt;a href="https://www.arithmazium.org/library/lib/wk_pseudo_division_log_exp_may01.pdf"&gt;Pseudo-Division Algorithms for Floating-Point Logarithms and  Exponentials&lt;/a&gt;:
+"Among the CORDIC-like algorithms
+for computing elementary transcendental functions like log and exp, certain pseudo-division
+algorithms are peculiarly well suited to implementation in microcode or in conjunction 
+with software-implemented floating-point arithmetic."&amp;#160;&lt;a class="footnote-backref" href="#fnref:8087cordic" title="Jump back to footnote 7 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;a class="footnote-backref" href="#fnref2:8087cordic" title="Jump back to footnote 7 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:alternating"&gt;
+&lt;p&gt;One interesting feature of Wang's algorithm is that alternating digits use factors
+  &lt;em&gt;1+10&lt;sup&gt;-n&lt;/sup&gt;&lt;/em&gt; or &lt;em&gt;1-10&lt;sup&gt;-n&lt;/sup&gt;&lt;/em&gt;, with alternating steps above or below 1.
+  In other words, a factor is used until the value exceeds 1, then the next factor pulls
+  the value below 1, and so forth.
+  This is similar to the original CORDIC algorithm, which converges to an angle by bouncing
+  back and forth rather than approaching it from one direction.
+  The two approaches are analogous to non-restoring versus restoring division.
+  Restoring division is similar to regular long division, where the remainder at each step
+  is positive. In non-restoring division, the remainder alternates between positive and negative,
+  so alternating steps subtract or add the divisor.&amp;#160;&lt;a class="footnote-backref" href="#fnref:alternating" title="Jump back to footnote 8 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:hp"&gt;
+&lt;p&gt;HP's most important CORDIC paper is &lt;a href="https://www.ece.ucdavis.edu/~vojin/CLASSES/EPFL/Papers/21-Welther-El_funct.pdf"&gt;A Unified Algorithm for Elementary Functions&lt;/a&gt; (1971), which
+described how CORDIC could be extended to numerous functions through
+a "unified" algorithm that rotated coordinates in a circular, hyperbolic, or linear
+coordinate system.
+The book &lt;a href="https://link.amazon/B0i2C431s"&gt;The 8087 Primer&lt;/a&gt; (p. 109) states that 
+"The 8087 transcendental instructions are implemented using an argument reduction
+related to the
+CORDIC (COordinate Rotation DIgital Computer) algorithm" described by Walther's paper "A Unified Algorithm for Elementary Functions", but modified to stop CORDIC early and use
+rational approximations at the end.
+Also see &lt;a href="https://dl.acm.org/doi/abs/10.5555/352135.2812970"&gt;The Story of Unified Cordic&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;In 1972, HP wrote about the algorithms in the HP-35 scientific calculator in
+&lt;a href="https://www.hp.com/hpinfo/abouthp/histnfacts/museum/personalsystems/0023/other/0023hpjournal03.pdf"&gt;Algorithms and Accuracy in the HP-35&lt;/a&gt;.
+In 1977, HP described the algorithms in &lt;a href="https://documents.epfl.ch/users/f/fr/froulet/www/HP/Algorithms.pdf#page=10"&gt;more detail&lt;/a&gt;.
+This logarithm algorithm is similar to the 8087's, but uses base 10 instead of base 2.&lt;/p&gt;
+&lt;p&gt;The Athena calculator's influence is discussed &lt;a href="https://www.hpmemoryproject.org/timeline/dave_cochran/a_quarter_century_at_hp_00.htm#chapter_07"&gt;here&lt;/a&gt;.
+The story of Tom Osborne's Green Machine calculator is &lt;a href="http://www.hp9825.com/html/osborne_s_story.html"&gt;here&lt;/a&gt;.
+Development of the HP 9100 is described in &lt;a href="https://www.hpmuseum.org/journals/9100how.htm"&gt;How the Model 9100A Was Developed&lt;/a&gt; and
+&lt;a href="http://www.hp9825.com/html/the_9100_part_2.html"&gt;The HP 9100 Project: An Exothermic Reaction&lt;/a&gt;.
+For the HP 2152A floating-point coprocessor, see Walther's absurdly detailed patent: &lt;a href="https://patents.google.com/patent/US3766370A"&gt;Elementary floating point CORDIC function processor and shifter&lt;/a&gt;.&amp;#160;&lt;a class="footnote-backref" href="#fnref:hp" title="Jump back to footnote 9 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:terminology"&gt;
+&lt;p&gt;Two examples show how CORDIC terminology changed over time.
+The 1966 review &lt;a href="https://www.sciencedirect.com/science/chapter/bookseries/abs/pii/S0065245808604209"&gt;Number Systems and Arithmetic&lt;/a&gt; discusses both CORDIC and pseudo-division, but treats
+them as entirely different.
+But by 1972, HP considered Volder's CORDIC algorithm to be pseudo-division and multiplication.
+&lt;a href="https://www.hp.com/hpinfo/abouthp/histnfacts/museum/personalsystems/0023/other/0023hpjournal03.pdf"&gt;Algorithms and Accuracy in the HP-35&lt;/a&gt;
+states that the best algorithm
+for the "HP-35 was an iterative
+pseudo-division and pseudo-multiplication method
+first described in 1624 by Henry Briggs in 'Arithmetica Logarithmica' and later
+by Volder and Meggitt."&amp;#160;&lt;a class="footnote-backref" href="#fnref:terminology" title="Jump back to footnote 10 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:uniquely"&gt;
+&lt;p&gt;As an aside,
+Hillis claimed that the representation of a value as an (infinite) product of terms 1+2&lt;sup&gt;-k&lt;/sup&gt; was unique.
+However, this is wrong. Non-unique representations are very common; about 15% of numbers in the relevant
+range can be represented
+in multiple ways, and there are numbers with as many different representations as you want.&lt;/p&gt;
+&lt;p&gt;To simplify the discussion, I'll use a quotient representation for these products:
+(q&lt;sub&gt;1&lt;/sub&gt;, q&lt;sub&gt;2&lt;/sub&gt;, q&lt;sub&gt;3&lt;/sub&gt;, ...) represents 
+the product of the (1+2&lt;sup&gt;-n&lt;/sup&gt;) terms where q&lt;sub&gt;n&lt;/sub&gt; is 1, and omitting 
+the terms where q&lt;sub&gt;n&lt;/sub&gt; is 0.
+For instance, (1, 0, 0, 0, 1, 0, 1, 0, ...) corresponds to (1+2&lt;sup&gt;-1&lt;/sup&gt;)(1+2&lt;sup&gt;-5&lt;/sup&gt;)(1+2&lt;sup&gt;-7&lt;/sup&gt;)...
+This equals 1.56, as does (0, 1, 1, 1, 1, 0, 1, 1, ...), assuming that each sequence is
+extended appropriately. This provides an example of non-unique representation;
+another example is &lt;a href="https://www.arithmazium.org/library/lib/wk_pseudo_division_log_exp_may01.pdf#page=2"&gt;here&lt;/a&gt;. (Unlike 0.999... = 1.000, the two representations are not trivially
+related.)&lt;/p&gt;
+&lt;p&gt;More generally, by varying the unspecified bits, the sequences (0, ...) can take on any value from 1 to 1.59,
+while (1, ...) can take on any value from 1.5 to 2.38.
+Due to the overlap, any value from 1.5 to 1.59 has two representations, either
+including or excluding 1+2&lt;sup&gt;-1&lt;/sup&gt;.&lt;/p&gt;
+&lt;p&gt;Likewise, the intervals that include or exclude 1+2&lt;sup&gt;-2&lt;/sup&gt; overlap, providing
+more non-unique representations.
+For instance, (0, 0, ...) covers 1 to 1.27, while (0, 1, ...) covers 1.25 to 1.59,
+overlapping from 1.25 to 1.27.
+Similarly, (1, 0, ...) and (1, 1, ...) overlap from 1.91 to 2.38.
+Thus, fixing the first quotient bit provides two smaller intervals with non-unique
+representations.
+The process can be repeated. Fixing the first N quotient bits provides 2&lt;sup&gt;N&lt;/sup&gt;
+more intervals with non-unique representation.
+The resulting structure of the non-unique numbers is interesting and fractal-like.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/overlap-diagram.jpg"&gt;&lt;img alt="The overlapping intervals (i.e., non-unique representations) when the first 11 bits of the representation are fixed.
+I use a logarithmic X scale because it makes the diagram symmetrical
+and it simplifies the calculations (addition instead of
+multiplication)." class="hilite" height="234" src="https://static.righto.com/images/8087-log/overlap-diagram-w600.jpg" title="The overlapping intervals (i.e., non-unique representations) when the first 11 bits of the representation are fixed.
+I use a logarithmic X scale because it makes the diagram symmetrical
+and it simplifies the calculations (addition instead of
+multiplication)." width="600" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The overlapping intervals (i.e., non-unique representations) when the first 11 bits of the representation are fixed.
+I use a logarithmic X scale because it makes the diagram symmetrical
+and it simplifies the calculations (addition instead of
+multiplication).&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;Although the number of non-unique intervals doubles at each step, the &lt;em&gt;size&lt;/em&gt; of
+each interval shrinks by roughly a factor of 4.
+Because the number of non-unique intervals increases exponentially, they get arbitrarily
+dense. 
+Thus, if you start with any interval and keep stepping through the
+process, one of the following intervals will overlap the first interval.
+This yields a (very narrow) interval with two representations.
+Continuing the steps, the new intervals will eventually become dense enough that they
+must hit the interval with three representations, yielding an interval with three
+representations, and so on.
+The result is that you can obtain intervals with arbitrarily many representations.
+Moreover, these intervals are arbitrarily dense.
+However, it turns out that only about 11% of values have non-unique representations;
+numbers with unique and non-unique representations are both dense, but also both finite.
+The reason for this is that at each step, there are twice as many overlapping intervals,
+but each interval is roughly 1/4 the size of the intervals in the previous step,
+so each step covers about half the "area" as the previous step.&lt;/p&gt;
+&lt;p&gt;The diagram below collapses the layers of the previous diagram to indicate how many representations are possible
+for each value.
+The intervals are generated by fixing the first 18 bits.
+As more bits are fixed, the number of intervals increases and becomes denser, so the image becomes a solid mass.
+The number of representations also increases arbitrarily.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/stacked.jpg"&gt;&lt;img alt="Intervals that have two, three, or four representations." class="hilite" height="178" src="https://static.righto.com/images/8087-log/stacked-w500.jpg" title="Intervals that have two, three, or four representations." width="500" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Intervals that have two, three, or four representations.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;The point of this analysis is that many numbers have non-unique representations,
+and not just two representations but arbitrarily many.
+The structure is fractal-like, a bit like a &lt;a href="https://en.wikipedia.org/wiki/Cantor_set"&gt;Cantor set&lt;/a&gt;. But while the Cantor set has
+zero total length, the uniquely and non-uniquely representable numbers both have
+nonzero length. (I won't get into &lt;a href="https://en.wikipedia.org/wiki/Measure_(mathematics)"&gt;measure theory&lt;/a&gt;.)
+However, multiple representations are irrelevant to the logarithm algorithm, since the representations all yield the
+same result. 
+The logarithm algorithm uses a "greedy" algorithm to select the representation, which
+can be proven to work.
+(In case you were worried that finding a representation is an NP-complete
+&lt;a href="https://en.wikipedia.org/wiki/Knapsack_problem"&gt;knapsack problem&lt;/a&gt;.)&amp;#160;&lt;a class="footnote-backref" href="#fnref:uniquely" title="Jump back to footnote 11 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:feynman"&gt;
+&lt;p&gt;Feynman describes how he used IBM accounting machines for computing at Los Alamos in &lt;a href="https://calteches.library.caltech.edu/34/3/FeynmanLosAlamos.htm"&gt;Los Alamos from Below&lt;/a&gt;.
+This discussion is extensive, but he never mentions logarithms.
+Feynman's attitude at the time was the exact opposite of implementing new functions;
+he criticizes a
+coworker for wasting time implementing an arctangent function,
+calling it "Absolutely useless. We had tables of arc-tangents."&lt;/p&gt;
+&lt;p&gt;For background on computing at Los Alamos, see &lt;a href="https://web.archive.org/web/20171209052537/http://cl-informatik.uibk.ac.at/teaching/ss15/ewa/reports/ss15-CKo.pdf"&gt;The Role of Computer Science
+during the Manhattan Project&lt;/a&gt;.
+This article discusses how mechanical desktop calculators were used at first.
+Later, IBM punch card equipment was obtained; the key machines were an IBM 402 tabulator
+(accounting machine) and three IBM 601 electromechanical multipliers, and a machine
+with dividing capability.
+The IBM equipment solved problems such as numerically integrating a two-dimensional
+hyperbolic partial differential equation.
+Also see &lt;a href="https://ieeexplore.ieee.org/document/4640758"&gt;Early Computing at Los Alamos&lt;/a&gt;.
+The IBM hardware is described in detail in 
+&lt;a href="https://doi.org/10.1080/00295450.2021.1940060"&gt;The Los Alamos Computing Facility During the Manhattan Project&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;One equation that was solved on the IBM machines was a hydrodynamical equation,
+simulating fluid flow in an explosion with a shock wave.
+The process and machines to solve this equation are described in
+detail in &lt;a href="https://library.sciencemadness.org/lanl1_a/lib-www/la-pubs/00191310.pdf#page=33"&gt;Numerical Methods part II&lt;/a&gt;, report LA-1058, ed. E. Nelson,  June 15, 1949.
+In brief, the hydrodynamic equation is a partial differential equation in two variables:
+r and t; because of spherical symmetry, a single coordinate, r, is sufficient.
+Each data point at each time step is recorded on two 80-column punch cards,
+holding 36 data fields.
+The cards
+are cycled through various machines to determine each data point at the next time step
+using numerical integration, and the results are punched on new cards.
+In parallel, calculations that are too complicated for the machines are performed
+by hand using calculating machines, and the results are punched onto the cards for each cycle.
+Pressure requires a complicated function which is implemented as a lookup table stored on
+1000 punch cards; a desired value is obtained by finding the right card (with a
+machine called a collator) and interpolating.
+The machines were "programmed" by wires plugged into plugboards.&amp;#160;&lt;a class="footnote-backref" href="#fnref:feynman" title="Jump back to footnote 12 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:flowchart"&gt;
+&lt;p&gt;It's difficult to follow the control flow in microcode, so I produced a
+flowchart. The flowchart is very large, so I'm just showing a bit of it below.
+Click &lt;a href="https://righto.com/images/8087-log/fyl2x-flowchart.pdf"&gt;here&lt;/a&gt; for the full PDF.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://static.righto.com/images/8087-log/fyl2x-flowchart.pdf"&gt;&lt;img alt="Part of a flowchart of the 8087's logarithm microcode." class="hilite" height="419" src="https://static.righto.com/images/8087-log/flowchart-top-w450.jpg" title="Part of a flowchart of the 8087's logarithm microcode." width="450" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Part of a flowchart of the 8087's logarithm microcode.&lt;/div&gt;&lt;/p&gt;
+&lt;p&gt;&lt;!-- --&gt;&amp;#160;&lt;a class="footnote-backref" href="#fnref:flowchart" title="Jump back to footnote 13 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:fyl2xp1accuracy"&gt;
+&lt;p&gt;To see why &lt;code&gt;FYL2XP1&lt;/code&gt; provides more accuracy near 1, suppose that
+you take the (natural) log of 1+2&lt;sup&gt;-70&lt;/sup&gt;. The answer should
+be approximately 2&lt;sup&gt;-70&lt;/sup&gt;. However, with 64 bits of precision for the input argument,
+1+2&lt;sup&gt;-70&lt;/sup&gt;
+gets truncated to 1, so the log result is 0, providing zero bits of accuracy.
+With the &lt;code&gt;FYL2XP1&lt;/code&gt; instruction, you can pass in 2&lt;sup&gt;-70&lt;/sup&gt; untruncated,
+and get the result with 64 bits of accuracy.&lt;/p&gt;
+&lt;p&gt;If log(1+x) requires a special case, you might wonder about other functions.
+Exponentiation also has a special function &lt;code&gt;F2XM1&lt;/code&gt;, which computes 2&lt;sup&gt;X&lt;/sup&gt;-1;
+this avoids accuracy for the inverse case: exponentiation of a value near 0 creates
+a result near 1 with a similar loss of accuracy.
+Functions like sqrt, tan, and arctan don't have this problem; an
+argument near 0 creates a result near 0, so precision doesn't get lost.&amp;#160;&lt;a class="footnote-backref" href="#fnref:fyl2xp1accuracy" title="Jump back to footnote 14 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:significand"&gt;
+&lt;p&gt;In the 8087, the significand has the binary point after the first bit, which is 1, so
+1 ≤ significand &amp;lt; 2. The logarithm code has an implicit scale factor, so it
+makes the most sense to treat the significand as &lt;code&gt;.5 ≤ significand &amp;lt; 1&lt;/code&gt;.
+The factor of 2 doesn't affect the logarithm algorithm; it is accounted for at the end.&amp;#160;&lt;a class="footnote-backref" href="#fnref:significand" title="Jump back to footnote 15 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:EXP_TO_FLOAT"&gt;
+&lt;p&gt;The following microcode subroutine implements &lt;code&gt;EXP_TO_FLOAT&lt;/code&gt;, converting the
+exponent in &lt;code&gt;tmpA&lt;/code&gt; to a floating-point value in &lt;code&gt;tmpB&lt;/code&gt;.
+Since the exponent is biased, the code first subtracts &lt;code&gt;0x3fff&lt;/code&gt; to obtain the unbiased
+exponent.
+If the result is negative, the result is complemented, and the sign is set to negative.
+(This is necessary since a float value uses the sign bit and a positive significand.)
+The &lt;code&gt;NORMALIZE_INT&lt;/code&gt; subroutine shifts the value left to remove leading zeros,
+creating a normalized significand. The exponent of the floating-point value is
+determined by the number of leading zeros.
+An exponent of 0 is handled as a special case.&lt;/p&gt;
+&lt;p&gt;&lt;pre class="microcode"&gt;
+EXP_TO_FLOAT:
+#0868 expconst 0x3fff      &lt;span&gt;exponent bias value&lt;/span&gt;
+#0869 expConst -&amp;gt; Breg/rnd &lt;span&gt;to b register&lt;/span&gt;
+#0870 adder: tmpA:exp - Breg cin=1, roundmode &lt;span&gt;subtract bias from tmpA exp&lt;/span&gt;
+#0871 0 -&amp;gt; tmpB sign       &lt;span&gt;clear tmpB sign&lt;/span&gt;
+#0872 jmp #0876 if adder pos &lt;span&gt;test sign of unbiased exponent&lt;/span&gt;
+#0873 sumreg:frac -&amp;gt; Breg  &lt;span&gt;if negative, complement result&lt;/span&gt;
+#0874 adder: zero - Breg cin=1 &lt;span&gt;sumreg holds abs(unbiased tmpA exp)&lt;/span&gt;
+#0875 1 -&amp;gt; tmpB sign       &lt;span&gt;set negative sign&lt;/span&gt;
+#0876 jmp #0885 if Sum register is zero &lt;span&gt;fallthrough for negative case&lt;/span&gt;
+#0877 call NORMALIZE_INT   &lt;span&gt;nonzero case: remove leading zeros from sumreg&lt;/span&gt;
+#0878 shift L -&amp;gt; tmpB:frac &lt;span&gt;tmpB holds shifted value&lt;/span&gt;
+#0879 expConst -&amp;gt; tmpA:exp &lt;span&gt;tmpA:exp = 3fff (i.e. unbiased exp is 0)&lt;/span&gt;
+#0880 expconst 0x403e      &lt;span&gt;compute exponent of result&lt;/span&gt;
+#0881 expConst -&amp;gt; tmpB:exp
+#0882 adder: tmpB:exp - Breg cin=1 &lt;span&gt;403e - leading zero count&lt;/span&gt;
+#0883 sumreg:frac -&amp;gt; tmpB:exp &lt;span&gt;into tmpB exp&lt;/span&gt;
+#0884 return
+#0885 zero -&amp;gt; tmpB         &lt;span&gt;exp 0 case: return 0 in tmpB&lt;/span&gt;
+#0886 return               &lt;span&gt;end of J19&lt;/span&gt;
+&lt;/pre&gt;&lt;/p&gt;
+&lt;p&gt;As for the &lt;code&gt;NORMALIZE_INT&lt;/code&gt; subroutine, it is shown below.
+It helps normalize a value that may have leading zeros.
+The leading zero counting circuitry determines the number of leading zeros in the
+sum register. To reduce complexity, the circuitry only counts leading zeros from 0 to 7.
+After that point, it counts leading zero &lt;em&gt;bytes&lt;/em&gt;, handing groups of 8 bits at a time.
+Thus, leading zeros must be handled in two passes, one to remove zero bytes and one
+to remove the remaining zero bits.
+(I described the circuitry in detail &lt;a href="https://www.righto.com/2026/10/8087-addition-subtraction-microcode.html#:~:text=The%20leading%20zeros%20circuitry"&gt;earlier&lt;/a&gt;.)
+The total count of leading zeros is returned in the B register.&lt;/p&gt;
+&lt;p&gt;&lt;pre class="microcode" style="height:auto"&gt;
+NORMALIZE_INT:
+#0801 lzcount -&amp;gt; shiftcountH
+#0802 shift sumreg:frac,rnd L count byte &lt;span&gt;sumreg passes value in&lt;/span&gt;
+#0803 shift L -&amp;gt; sumreg:frac,rnd
+#0804 lzcount -&amp;gt; shiftcountL
+#0805 shift sumreg:frac,rnd L count bit &lt;span&gt;shifter has value with leading zeros removed&lt;/span&gt;
+#0806 shiftcount -&amp;gt; Breg   &lt;span&gt;Breg holds number of leading zeros&lt;/span&gt;
+#0807 return               &lt;span&gt;end of J21&lt;/span&gt;
+&lt;/pre&gt;&amp;#160;&lt;a class="footnote-backref" href="#fnref:EXP_TO_FLOAT" title="Jump back to footnote 16 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:exponent"&gt;
+&lt;p&gt;One mildly interesting feature of the logarithm microcode is that the
+exponent value is stored on the stack in the location of the original argument.
+Since the stack value is popped off and is marked as empty, this value is
+normally invisible to the programmer.
+However, it can be accessed by saving the stack to memory.
+Apparently, the logarithm code needed more temporary storage than the 8087's three
+tmp registers provided.
+Thus, this internal value leaks out, in a sense.&amp;#160;&lt;a class="footnote-backref" href="#fnref:exponent" title="Jump back to footnote 17 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:separately"&gt;
+&lt;p&gt;Why is the first CORDIC pseudo-division loop handled separately?
+It's a tricky edge case, so only read this footnote if you dare :-)
+The problem is that the number of pseudo-division cycles depends on the size of the
+argument, while the number of pseudo-multiplication cycles depends on the first
+quotient bit that is set.
+In the best case, the first pseudo-division cycle sets the quotient bit so the
+counts match up.
+However, if the first pseudo-division cycle doesn't set the quotient bit (a wasted cycle),
+then there
+will be one fewer pseudo-multiplication cycle than expected, which would put the
+final exponent off by one.
+The exponent adjustment register, decremented at &lt;code&gt;#1358&lt;/code&gt;, ensures that the
+final exponent is correct.&amp;#160;&lt;a class="footnote-backref" href="#fnref:separately" title="Jump back to footnote 18 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:accuracy"&gt;
+&lt;p&gt;How does the Padé approximation provide 64 bits of accuracy? The error of the Padé approximation
+is O(x&lt;sup&gt;4&lt;/sup&gt;), so if x is around 2&lt;sup&gt;-16&lt;/sup&gt;, the error is around 2&lt;sup&gt;-64&lt;/sup&gt;.
+Note that the Padé approximation is only accurate if x is small; it needs the CORDIC
+loop to make the x value small, so it is not useful on its own.&amp;#160;&lt;a class="footnote-backref" href="#fnref:accuracy" title="Jump back to footnote 19 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:typical"&gt;
+&lt;p&gt;For my timing measurements, I used the arbitrary input value 0.8.
+The instruction time varies wildly depending on the specific value, but I wanted
+to get a rough idea of where the time is spent.&amp;#160;&lt;a class="footnote-backref" href="#fnref:typical" title="Jump back to footnote 20 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:nan"&gt;
+&lt;p&gt;The logarithm microcode uses the NaN circuit to obtain the value 1.5.
+The logarithm microcode also uses the circuit to obtain the value 63, when loading the
+loop counter at address &lt;code&gt;#1326&lt;/code&gt;.
+That is, an NaN can also be used as the values 1.5 or 63.
+The trick is that NaN is defined by setting the sign bit, all the exponent bits,
+and the top two bits of the significand&amp;mdash;a semi-arbitrary value that is not used by
+a regular floating-point number.
+Thus, if you put an NaN on the bus and load just a register's significand, you get 1.5,
+the top two bits set.
+However, the shift counter loads its value from the exponent bus, so it gets all 1's,
+i.e. 63, if loaded with NaN.
+Ironically, if you take the logarithm of a negative number, you &lt;em&gt;don't&lt;/em&gt; get NaN;
+negative values are outside the allowed range for &lt;code&gt;FYL2X&lt;/code&gt; so you end up with a
+value that is numeric but wrong.&amp;#160;&lt;a class="footnote-backref" href="#fnref:nan" title="Jump back to footnote 21 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:DIV_INT"&gt;
+&lt;p&gt;The microcode below performs fixed-point division.
+This is implemented as integer division, performing repeated shift and subtract cycles.
+The 8087 has hardware to assist with the division loop, so the single microcode
+instruction 
+at &lt;code&gt;#0861&lt;/code&gt; causes the adder to perform 63 division cycles, controlled by the hardware
+loop counter.&lt;/p&gt;
+&lt;p&gt;To summarize, division is a slow operation because it takes numerous cycles.
+However, the 8087 can divide much faster than the 8086;
+the 8087 doesn't need multiple instructions to shift, subtract,
+test the value, update the loop counter, and loop; this all happens in hardware.
+Finally, this fixed-point &lt;code&gt;DIV_INT&lt;/code&gt; operation is much faster than floating-point division,
+because it doesn't deal with exponents or special cases.&lt;/p&gt;
+&lt;p&gt;&lt;pre class="microcode" style="height:auto"&gt;
+DIV_INT:
+#0859 1L divY -&amp;gt; sum shift ctrl &lt;span&gt;configure sum shifter for division&lt;/span&gt;
+#0860 #63 -&amp;gt; loopcounter   &lt;span&gt;63 division cycles&lt;/span&gt;
+#0861 adder: sumreg:sign,frac,rnd, loop &lt;span&gt;run adder in a loop&lt;/span&gt;
+#0862 adder: sumreg:sign,frac, sign -&amp;gt; sumReg2 &lt;span&gt;save guard bit&lt;/span&gt;
+#0863 adder: sumreg:sign,frac, sign -&amp;gt; sumReg1 &lt;span&gt;save round bit&lt;/span&gt;
+#0864 set sumShift
+#0865 adder: sumreg:sign,frac, sign -&amp;gt; sumReg0 &lt;span&gt;save sticky bit&lt;/span&gt;
+#0866 quotient -&amp;gt; sumreg:frac,sign &lt;span&gt;save quotient in sum register&lt;/span&gt;
+#0867 return
+&lt;/pre&gt;&lt;/p&gt;
+&lt;p&gt;The &lt;code&gt;DIV_INT&lt;/code&gt; subroutine is also used by the &lt;code&gt;F2XM1&lt;/code&gt; and &lt;code&gt;FPATAN&lt;/code&gt; instructions.
+Floating-point division uses a similar division loop, but is more complicated
+because it processes the exponent and handles precision changes.&amp;#160;&lt;a class="footnote-backref" href="#fnref:DIV_INT" title="Jump back to footnote 22 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:constant"&gt;
+&lt;p&gt;The constant &lt;code&gt;3/ln(2)&lt;/code&gt; is not explicitly selected by the microcode.
+Instead, the instruction decoding logic selects the constant for the
+&lt;code&gt;F2XM1&lt;/code&gt;, &lt;code&gt;FYL2X&lt;/code&gt;, and &lt;code&gt;FYL2XP1&lt;/code&gt; instructions.&amp;#160;&lt;a class="footnote-backref" href="#fnref:constant" title="Jump back to footnote 23 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:small"&gt;
+&lt;p&gt;For very small x, most of the terms of the Padé approximation are too small to matter
+and the trivial approximation &lt;code&gt;ln(1-x) ≈ x&lt;/code&gt; can be used.
+Inconveniently, the result needs to be converted from natural log to base-2 log by
+multiplying by &lt;code&gt;1/ln(2)&lt;/code&gt;.
+This could be done with one multiplication, except for the problem that the ROM constant
+is &lt;code&gt;3/ln(2)&lt;/code&gt; since the main path requires the factor of 3.
+There wasn't room to store another constant, so instead the microcode divides by 3
+and then multiplies by &lt;code&gt;3/ln(2)&lt;/code&gt;. Thus, this code path uses an expensive division
+step just because the ROM didn't have the "right" constant (starting at address &lt;code&gt;#1373&lt;/code&gt;).
+In other words, this code path is optimized, but it misses out
+on a large optimization.
+Note that the constant 3 is obtained from &lt;code&gt;NaN&lt;/code&gt;; both have the top two significand bits set.&amp;#160;&lt;a class="footnote-backref" href="#fnref:small" title="Jump back to footnote 24 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:truncation"&gt;
+&lt;p&gt;The accuracy problem with values just above 1 is complicated, but I'll try to explain it.
+The cancellation problem is due to the CORDIC algorithm approaching 1 from below, yielding
+a negative value for the logarithm.
+This works best when taking the log of a value slightly below 1, yielding a small negative value.
+When applying the CORDIC algorithm to a value slightly above 1, the value must be prescaled
+by dividing it by 2. The CORDIC result is a negative value just less than 1.
+The final logarithm is computed by adding 1 to cancel out the division by 2.
+When you add 1 to a negative value just less than 1, you end up with a small positive value,
+but you lose a lot of accuracy due to cancellation.
+The solution is to take the log of the reciprocal of the value and then negate the result.
+The reciprocal of a value slightly above 1 will be slightly below 1, so it can be computed
+without cancellation.
+(This problem can also be solved by using the &lt;code&gt;FYL2XP1&lt;/code&gt; instruction, which is designed
+for arguments near 1.) 
+For details, see Kahan's note &lt;a href="https://www.arithmazium.org/library/lib/wk_pseudo_division_log_exp_may01.pdf"&gt;Pseudo-Division Algorithms for Floating-Point Logarithms and Exponentials&lt;/a&gt;, page 3.&amp;#160;&lt;a class="footnote-backref" href="#fnref:truncation" title="Jump back to footnote 25 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:range"&gt;
+&lt;p&gt;One consequence of handling &lt;code&gt;1 &amp;lt; significand &amp;lt; sqrt(2)&lt;/code&gt; separately is that the
+factor &lt;code&gt;1+2&lt;sup&gt;-1&lt;/sup&gt;&lt;/code&gt; and the constant &lt;code&gt;log(1+2&lt;sup&gt;-1&lt;/sup&gt;)&lt;/code&gt; are not needed.
+This reduces the ROM size by one constant and eliminates one potential iteration from
+the CORDIC loop. The downside is that a division is required, which is much slower than
+a CORDIC iteration.&lt;/p&gt;
+&lt;p&gt;This solves a mystery that had been puzzling me since I examined the &lt;a href="https://www.righto.com/2020/05/extracting-rom-constants-from-8087-math.html#fn:log"&gt;8087's constant ROM&lt;/a&gt; back in 2020 and
+puzzled over the lack of &lt;code&gt;log&lt;sub&gt;2&lt;/sub&gt;(1+2&lt;sup&gt;-1&lt;/sup&gt;)&lt;/code&gt;.&amp;#160;&lt;a class="footnote-backref" href="#fnref:range" title="Jump back to footnote 26 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:fyl2xp1"&gt;
+&lt;p&gt;I'll summarize the algebra for &lt;code&gt;FYL2XP1&lt;/code&gt; here.
+Recall that &lt;code&gt;FYL2XP1&lt;/code&gt; adds 1 to its argument.
+But the regular CORDIC code starts with the remainder &lt;code&gt;1-significand&lt;/code&gt;.
+So if you call &lt;code&gt;FYL2XP1&lt;/code&gt; with a negative value &lt;code&gt;-X&lt;/code&gt;, it computes the logarithm of
+&lt;code&gt;(1+(-X))&lt;/code&gt;. So the CORDIC code will start with &lt;code&gt;1-(1+(-X))&lt;/code&gt;, which simplifies to &lt;code&gt;X&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;On the other hand, if you call &lt;code&gt;FYL2XP1&lt;/code&gt; with a positive value &lt;code&gt;X&lt;/code&gt;, it computes the
+logarithm of &lt;code&gt;1+X&lt;/code&gt;. This will be less than &lt;code&gt;sqrt(2)&lt;/code&gt; because &lt;code&gt;X&lt;/code&gt; is required to be small.
+Recall that in this case, the regular logarithm algorithm computes the logarithm
+of the reciprocal to improve accuracy.
+Using the reciprocal &lt;code&gt;1/(1+X)&lt;/code&gt; is undesirable, though, since the entire point of
+&lt;code&gt;FYL2XP1&lt;/code&gt; is to avoid the cancellation in &lt;code&gt;1+X&lt;/code&gt; that causes inaccuracy. 
+Instead, since the desired starting remainder is &lt;code&gt;1 - 1/(1+X)&lt;/code&gt;,
+the expression &lt;code&gt;X/(1+X)&lt;/code&gt; is used, which preserves the accuracy.&lt;/p&gt;
+&lt;p&gt;Since it may not be obvious why &lt;code&gt;X/(1+X)&lt;/code&gt; is better, I'll give an example using
+base 10 and 3 digits of accuracy.
+Suppose &lt;code&gt;X&lt;/code&gt; is 0.00123. Then &lt;code&gt;1+X&lt;/code&gt; rounds to 1.00 (losing all the digits of &lt;code&gt;X&lt;/code&gt;)
+so the starting remainder, &lt;code&gt;1-1/(1+X)&lt;/code&gt; ends up being 0.00, completely wrong.
+But if you use the formula &lt;code&gt;X/(1+X)&lt;/code&gt;, you get &lt;code&gt;0.00123/1.00&lt;/code&gt; = &lt;code&gt;0.00123&lt;/code&gt;,
+which retains three digits of accuracy, even though the denominator gets truncated.&lt;/p&gt;
+&lt;p&gt;Note that &lt;code&gt;FYL2XP1&lt;/code&gt; requires &lt;code&gt;X&lt;/code&gt; to be fairly small, specifically
+the range &lt;code&gt;0 &amp;lt; |X| &amp;lt; (2-sqrt(2))/2&lt;/code&gt;.
+This avoids inaccuracies and corner cases that could arise with larger &lt;code&gt;X&lt;/code&gt; values.&amp;#160;&lt;a class="footnote-backref" href="#fnref:fyl2xp1" title="Jump back to footnote 27 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;/div&gt;
+</description>
+      <guid isPermaLink="true">tag:blogger.com,1999:blog-6264947694886887540.post-7191598916619618870</guid>
+      <pubDate>Tue, 08 Dec 2026 09:33:50 -0800</pubDate>
+    </item>
     <item>
       <title>Reverse engineering a vintage diode-transistor logic chip</title>
       <link>http://www.righto.com/2026/11/signetics-st680a-dtl-nand.html</link>
@@ -9628,631 +10908,6 @@ It was a completely silly requirements [sic] to have 16 pins." At the time, othe
 </description>
       <guid isPermaLink="true">tag:blogger.com,1999:blog-6264947694886887540.post-4351020075475457068</guid>
       <pubDate>Sat, 09 Aug 2025 09:08:00 -0700</pubDate>
-    </item>
-    <item>
-      <title>How to reverse engineer an analog chip: the TDA7000 FM radio receiver</title>
-      <link>http://www.righto.com/2025/08/reverse-engineering-analog-TDA7000.html</link>
-      <description>&lt;p&gt;Have you ever wanted to reverse engineer an analog chip from a die photo?
-Wanted to understand what's inside the "black box" of an integrated circuit?
-In this article, I explain my reverse engineering process, using the
-Philips TDA7000 FM radio receiver chip as an example.
-This chip was the first FM radio receiver on a chip.&lt;span id="fnref:first-radio"&gt;&lt;a class="ref" href="#fn:first-radio"&gt;1&lt;/a&gt;&lt;/span&gt;
-It was designed in 1977&amp;mdash;an era of large transistors and a single layer of
-metal&amp;mdash;so it is much easier to examine than modern chips.
-Nonetheless, the TDA7000 is a non-trivial chip with over 100 transistors.
-It includes common analog circuits such as differential amplifiers and current mirrors, along with
-more obscure circuits such as Gilbert cell mixers.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/die-labeled.jpg"&gt;&lt;img alt="Die photo of the TDA7000 with the main functional blocks labeled. Click this image (or any other) for a larger version. Die photo from IEEE's Microchips that Shook the World exhibit page." class="hilite" height="383" src="https://static.righto.com/images/tda7000/die-labeled-w700.jpg" title="Die photo of the TDA7000 with the main functional blocks labeled. Click this image (or any other) for a larger version. Die photo from IEEE's Microchips that Shook the World exhibit page." width="700" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Die photo of the TDA7000 with the main functional blocks labeled. Click this image (or any other) for a larger version. Die photo from IEEE's &lt;a href="https://history.ieee.org/programs/ieee-global-museum/microchips-that-shook-the-world/"&gt;Microchips that Shook the World exhibit page&lt;/a&gt;.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The die photo above shows the silicon die of the TDA7000; I've labeled the main functional blocks and some interesting
-components.
-Arranged around the border of the chip are 18 bond pads: the pads are connected by thin gold bond wires
-to the pins of the integrated circuit package.
-In this chip, the silicon appears greenish, with slightly different colors&amp;mdash;gray, pink, and yellow-green&amp;mdash;where the
-silicon has been "doped" with impurities to change its properties.
-Carefully examining the doping patterns will reveal the transistors, resistors, and other microscopic components that make up the chip.&lt;/p&gt;
-&lt;p&gt;The most visible part of the die is the metal wiring, the speckled white lines that connect the silicon structures.
-The metal layer is separated from the silicon underneath by an insulating oxide layer, allowing metal lines to pass over
-other circuitry without problem. Where a metal wire connects to the underlying silicon, a small white square is visible;
-this square is a hole in the oxide layer, allowing the metal to contact the silicon.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/metal.jpg"&gt;&lt;img alt="A close-up of the TDA7000 die, showing metal wiring above circuitry." class="hilite" height="321" src="https://static.righto.com/images/tda7000/metal-w400.jpg" title="A close-up of the TDA7000 die, showing metal wiring above circuitry." width="400" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A close-up of the TDA7000 die, showing metal wiring above circuitry.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;This chip has a single layer of metal, so it is much easier to examine than modern chips with a dozen or more
-layers of metal.
-However, the single layer of metal made it much more difficult for the designers to route the wiring while
-avoiding crossing wires.
-In the die photo above, you can see how the wiring meanders around the circuitry in the middle, going the long way
-since the direct route is blocked.
-Later, I'll discuss some of the tricks that the designers used to make the layout successful.&lt;/p&gt;
-&lt;h3&gt;NPN transistors&lt;/h3&gt;
-&lt;p&gt;Transistors are the key components in a chip, acting as switches, amplifiers, and other active devices.
-While modern integrated circuits are fabricated from MOS transistors, earlier chips such as the TDA7000 were
-constructed from bipolar
-transistors: NPN and PNP transistors.
-The photo below shows an NPN transistor in the TDA7000 as it appears on the chip.
-The different shades are regions of silicon that have been doped with various impurities, forming N and P regions
-with different electrical properties.
-The white lines are the metal wiring connected to the transistor's collector (C), emitter (E), and base (B).
-Below the die photo, the cross-section diagram shows how the transistor is constructed.
-The region underneath the emitter forms the N-P-N sandwich that defines the NPN transistor.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/transistor-structure-npn.jpg"&gt;&lt;img alt="An NPN transistor and cross-section, adapted from the die photo. The N+ and P+ regions have more doping than the N and P regions." class="hilite" height="247" src="https://static.righto.com/images/tda7000/transistor-structure-npn-w300.jpg" title="An NPN transistor and cross-section, adapted from the die photo. The N+ and P+ regions have more doping than the N and P regions." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;An NPN transistor and cross-section, adapted from the die photo. The N+ and P+ regions have more doping than the N and P regions.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The parts of an NPN transistor can be identified by their appearance. The emitter is a compact spot, surrounded
-by the gray silicon of the base region.
-The collector is larger and separated from the emitter and base, sometimes separated by a significant distance.
-The colors may appear different in other chips, but the physical structures are similar.
-Note that although the base is in the middle conceptually, it is often not in the middle of the physical layout.&lt;/p&gt;
-&lt;p&gt;The transistor is surrounded by a yellowish-green border of P+ silicon; this border
-is an important part of the structure because it isolates the transistor from neighboring transistors.&lt;span id="fnref:isolation"&gt;&lt;a class="ref" href="#fn:isolation"&gt;2&lt;/a&gt;&lt;/span&gt;
-The isolation border is helpful for reverse-engineering because it indicates the boundaries between transistors.&lt;/p&gt;
-&lt;h3&gt;PNP transistors&lt;/h3&gt;
-&lt;p&gt;You might expect PNP transistors to be similar to NPN transistors, just swapping the roles of N and P silicon.
-But for a variety of reasons, PNP transistors have an entirely different construction.
-They consist of a circular emitter (P), surrounded by a ring-shaped base (N), which is surrounded by the collector (P).
-This forms a P-N-P sandwich horizontally (laterally), unlike the vertical structure of an NPN transistor.
-In most chips, distinguishing NPN and PNP transistors is straightforward because NPN transistors are rectangular
-while PNP transistors are circular.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/transistor-structure-pnp.jpg"&gt;&lt;img alt="A PNP transistor and cross-section, adapted from the die photo." class="hilite" height="225" src="https://static.righto.com/images/tda7000/transistor-structure-pnp-w300.jpg" title="A PNP transistor and cross-section, adapted from the die photo." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A PNP transistor and cross-section, adapted from the die photo.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The diagram above shows one of the PNP transistors in the TDA7000.
-As with the NPN transistor, the emitter is a compact spot.
-The collector consists of gray P-type silicon; in contrast, the &lt;em&gt;base&lt;/em&gt; of an NPN transistor consists of gray P-type silicon.
-Moreover, unlike the NPN transistor, the base contact
-of the PNP transistor is at a distance, while the collector contact is closer.
-(This is because most of the silicon inside the isolation boundary is N-type silicon. In a PNP transistor, this
-region is connected to the base, while in an NPN transistor, this region is connected to the collector.)&lt;/p&gt;
-&lt;p&gt;It turns out that PNP transistors have poorer performance than NPN transistors for semiconductor reasons&lt;span id="fnref:pnp"&gt;&lt;a class="ref" href="#fn:pnp"&gt;3&lt;/a&gt;&lt;/span&gt;,
-so most analog circuits use NPN transistors except when PNP transistors are necessary.
-For instance, the TDA7000 has over 100 NPN transistors but just nine PNP transistors.
-Accordingly, I'll focus my discussion on NPN transistors.&lt;/p&gt;
-&lt;h3&gt;Resistors&lt;/h3&gt;
-&lt;p&gt;Resistors are a key component of analog chips.
-The photo below shows a zig-zagging resistor in the TDA7000, formed from gray P-type silicon.
-The resistance is proportional to the length,&lt;span id="fnref:resistance"&gt;&lt;a class="ref" href="#fn:resistance"&gt;4&lt;/a&gt;&lt;/span&gt; so large-valued resistors snake back and forth to fit into the available
-space.
-The two red arrows indicate the contacts between the ends of the resistor and the metal wiring.
-Note the isolation region around the resistor, the yellowish border.
-Without this isolation, two resistors (formed of P-silicon) embedded in N-silicon could form an unintentional PNP transistor.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/resistor.jpg"&gt;&lt;img alt="A resistor on the die of the TDA7000." class="hilite" height="242" src="https://static.righto.com/images/tda7000/resistor-w250.jpg" title="A resistor on the die of the TDA7000." width="250" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A resistor on the die of the TDA7000.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;Unfortunately, resistors in ICs are very inaccurate; the resistances can vary by 50% from chip to chip.
-As a result, analog circuits are typically designed to depend on the &lt;em&gt;ratio&lt;/em&gt; of resistor values, which is
-fairly constant within a chip.
-Moreover, high-value resistors are inconveniently large. We'll see below some techniques to reduce the need for
-large resistances.&lt;/p&gt;
-&lt;h3&gt;Capacitors&lt;/h3&gt;
-&lt;p&gt;Capacitors are another important component in analog circuits.
-The capacitor below is a "junction capacitor", which uses a very large reverse-biased diode as a capacitor.
-The pink "fingers" are N-doped regions, embedded in the gray P-doped silicon.
-The fingers form a "comb capacitor"; this layout maximizes the perimeter area and thus increases the capacitance.
-To produce the reverse bias, the N-silicon fingers are connected to the positive voltage supply through the upper metal strip.
-The P silicon is connected to the circuit through the lower metal strip.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/capacitor.jpg"&gt;&lt;img alt="A capacitor in the TDA7000. I've blurred the unrelated circuitry." class="hilite" height="187" src="https://static.righto.com/images/tda7000/capacitor-w500.jpg" title="A capacitor in the TDA7000. I've blurred the unrelated circuitry." width="500" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A capacitor in the TDA7000. I've blurred the unrelated circuitry.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;How does a diode junction form a capacitor?
-When a diode is reverse-biased, the contact region between N and P silicon becomes "depleted", forming a thin insulating region between the two conductive silicon regions.
-Since an insulator between two conducting surfaces forms a capacitor, the diode acts as a capacitor.
-One problem with a diode capacitor is that the capacitance varies with the voltage because the thickness of the
-depletion region changes with voltage.
-But as we'll see later, the TDA7000's tuning circuit turns this disadvantage into a feature.&lt;/p&gt;
-&lt;p&gt;Other chips often create a capacitor with a plate of metal over silicon, separated by a thin layer of oxide or other dielectric.
-However, the manufacturing process for bipolar chips generally doesn't provide thin oxide, so junction capacitors are a common alternative.&lt;span id="fnref:capacitors"&gt;&lt;a class="ref" href="#fn:capacitors"&gt;5&lt;/a&gt;&lt;/span&gt;
-On-chip capacitors take up a lot of space and have relatively small capacitance, so IC designers try to avoid capacitors.
-The TDA7000 has seven on-chip capacitors but most of the capacitors in this design are larger, external capacitors:
-the chip
-uses 12 of its 18 pins just to connect external capacitors to the necessary points in the internal circuitry.&lt;/p&gt;
-&lt;h2&gt;Important analog circuits&lt;/h2&gt;
-&lt;p&gt;A few circuits are very common in analog chips.
-In this section, I'll explain some of these circuits, but first,
-I'll give a highly simplified explanation of an NPN transistor, the minimum you should know for reverse engineering.
-(PNP transistors are similar, except the polarities of the voltages and currents are reversed.
-Since PNP transistors are rare in the TDA7000, I won't go into details.)&lt;/p&gt;
-&lt;p&gt;In a transistor, the base controls the current between the collector and
-the emitter, allowing the transistor to operate as a switch or an amplifier.
-Specifically, if a small current flows from the base of an NPN transistor to the emitter, a much larger current can flow from the collector
-to the emitter, larger, perhaps, by a factor of 100.&lt;span id="fnref:emitter"&gt;&lt;a class="ref" href="#fn:emitter"&gt;6&lt;/a&gt;&lt;/span&gt;
-To get a current to flow, the base must be about 0.6 volts higher than the emitter.
-As the base voltage continues to increase, the base-emitter current increases exponentially, causing the
-collector-emitter current to increase.
-(Normally, a resistor will ensure that the base doesn't get much more than 0.6V above the emitter, so the currents
-stay reasonable.)&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/transistor-diagram.jpg"&gt;&lt;img alt="A comparison of the behavior of NPN transistors and PNP transistors." class="hilite" height="237" src="https://static.righto.com/images/tda7000/transistor-diagram-w500.jpg" title="A comparison of the behavior of NPN transistors and PNP transistors." width="500" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A comparison of the behavior of NPN transistors and PNP transistors.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;NPN transistor circuits have some general characteristics.
-When there is no base current, the transistor is off: the collector is high and the emitter is low. When the transistor turns on, the current
-through the transistor pulls the collector voltage lower and the emitter voltage higher.
-Thus, in a rough sense, the emitter is the non-inverting output and the collector is the inverting output.&lt;/p&gt;
-&lt;p&gt;The complete behavior of transistors is much more complicated.
-The nice thing about reverse engineering is that I can assume that the circuit works: the designers needed to
-consider factors such as the Early effect, capacitance, and beta, but I can ignore them.&lt;/p&gt;
-&lt;h3&gt;Emitter follower&lt;/h3&gt;
-&lt;p&gt;One of the simplest transistor circuits is the emitter follower.
-In this circuit, the emitter voltage follows the base voltage, 
-staying about 0.6 volts below the base.
-(The 0.6 volt drop is also called a "diode drop" because the base-emitter junction acts like a diode.)&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/emitter-follower.jpg"&gt;&lt;img alt="An emitter follower circuit." class="hilite" height="260" src="https://static.righto.com/images/tda7000/emitter-follower-w250.jpg" title="An emitter follower circuit." width="250" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;An emitter follower circuit.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;This behavior can be explained by a feedback loop.
-If the emitter voltage is too high, the current from the base to the emitter drops, so the current through the
-collector drops due to the transistor's amplification.
-Less current through the resistor reduces the voltage across the resistor (from Ohm's Law), so the emitter
-voltage goes down.
-Conversely, if the emitter voltage is too low, the base-emitter current increases, increasing the collector current.
-This increases the voltage across the resistor, and the emitter voltage goes up.
-Thus, the emitter voltage adjusts until the circuit is stable; at this point, the emitter is 0.6 volts below the base.&lt;/p&gt;
-&lt;p&gt;You might wonder why an emitter follower is useful.
-Although the output voltage is lower, the transistor can supply a much higher current.
-That is, the emitter follower amplifies a weak input current into a stronger output current.
-Moreover, the circuitry on the input side is isolated from the circuitry on the output side,
-preventing distortion or feedback.&lt;/p&gt;
-&lt;h3&gt;Current mirror&lt;/h3&gt;
-&lt;p&gt;Most analog chips make extensive use of a circuit called a current mirror.
-The idea is you start with one known current, and then you can "clone" multiple copies of the current with a simple transistor circuit, the current mirror.&lt;/p&gt;
-&lt;p&gt;In the following circuit, a current mirror is implemented with two identical PNP transistors.
-A reference current passes through the transistor on the right.
-(In this case, the current is set by the resistor.) Since both transistors have the same emitter voltage and base voltage, they source the same current, so the current on the left matches the reference current (more or less).&lt;span id="fnref:mirrors"&gt;&lt;a class="ref" href="#fn:mirrors"&gt;7&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/current-mirror.jpg"&gt;&lt;img alt="A current mirror circuit using PNP transistors." class="hilite" height="225" src="https://static.righto.com/images/tda7000/current-mirror-w150.jpg" title="A current mirror circuit using PNP transistors." width="150" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A current mirror circuit using PNP transistors.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;A common use of a current mirror is to replace resistors.
-As mentioned earlier, resistors inside ICs are inconveniently large.
-It saves space to use a current mirror instead of multiple resistors whenever possible.
-Moreover, the current mirror is relatively insensitive to the voltages on the different branches, unlike resistors.
-Finally, by changing the size of the transistors (or using multiple collectors of different sizes), a current mirror
-can provide different currents. &lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/current-mirror-die.jpg"&gt;&lt;img alt="A current mirror on the TDA7000 die." class="hilite" height="183" src="https://static.righto.com/images/tda7000/current-mirror-die-w400.jpg" title="A current mirror on the TDA7000 die." width="400" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A current mirror on the TDA7000 die.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The TDA7000 doesn't use current mirrors as much as I'd expect, but it has a few.
-The die photo above shows one of its current mirrors, constructed from PNP transistors with their distinctive
-round appearance.
-Two important features will help you recognize a current mirror.
-First, one transistor has its base and collector connected; this is the transistor that controls the current.
-In the photo, the transistor on the right has this connection.
-Second, the bases of the two transistors are connected.
-This isn't obvious above because the connection is through the silicon, rather than in the metal.
-The trick is that these PNP transistors are inside the same isolation region.
-If you look at the earlier cross-section of a PNP transistor, the whole N-silicon region is connected
-to the base. 
-Thus, two PNP transistors in the same isolation region have their bases invisibly linked, even though
-there is just one base contact from the metal layer.&lt;/p&gt;
-&lt;h3&gt;Current sources and sinks&lt;/h3&gt;
-&lt;p&gt;Analog circuits frequently need a constant current.
-A straightforward approach is to use a resistor; if a constant voltage is applied, the resistor will produce a constant current.
-One disadvantage is that circuits can cause the voltage to vary,
-generating unwanted current fluctuations.
-Moreover, to produce a small current (and minimize power consumption), the resistor may need to be inconveniently large.
-Instead, chips often use a simple circuit to control the current: this circuit is called a "current sink" if the current flows into it and a "current source" if the current
-flows out of it.&lt;/p&gt;
-&lt;p&gt;Many chips use a current mirror as a current source or sink instead.
-However, the TDA7000 uses a different approach: a transistor, a resistor, and a reference voltage.&lt;span id="fnref:reference"&gt;&lt;a class="ref" href="#fn:reference"&gt;8&lt;/a&gt;&lt;/span&gt;
-The transistor acts like an emitter follower, causing a fixed voltage across the resistor.
-By Ohm's Law, this yields a fixed current.
-Thus, the circuit sinks a fixed current, controlled by the reference voltage and the size of the resistor.
-By using a low reference voltage, the resistor can be kept small.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/current-sink.png"&gt;&lt;img alt="The current sink circuit used in the TDA7000." class="hilite" height="258" src="https://static.righto.com/images/tda7000/current-sink-w250.png" title="The current sink circuit used in the TDA7000." width="250" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The current sink circuit used in the TDA7000.&lt;/div&gt;&lt;/p&gt;
-&lt;h3&gt;Differential pair amplifier&lt;/h3&gt;
-&lt;p&gt;If you see two transistors with the emitters connected, chances are that it is a differential amplifier:
-the most common two-transistor subcircuit used in analog ICs.&lt;span id="fnref:differential"&gt;&lt;a class="ref" href="#fn:differential"&gt;9&lt;/a&gt;&lt;/span&gt;
-The idea of a differential amplifier is that it takes the difference of two inputs and amplifies the result.
-The differential amplifier is the basis of the operational amplifier (op amp), the comparator, and other circuits.
-The TDA7000 uses multiple differential pairs for amplification.
-For filtering, the TDA7000 uses op-amps, formed from differential amplifiers.&lt;span id="fnref:op-amps"&gt;&lt;a class="ref" href="#fn:op-amps"&gt;10&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
-&lt;p&gt;The schematic below shows a simple differential pair.
-The current sink at the bottom provides a fixed current I, which is split between the two input transistors.
-If the input voltages are equal, the current will be split equally into the two branches (I1 and I2).
-But if one of the input voltages is a bit higher than the other, the corresponding transistor will conduct more current,
-so that branch gets more current and the other branch gets less.
-The resistors in each branch convert the current to a voltage; either side can provide the output.
-A small difference in the input voltages results in a large output voltage, providing the amplification.
-(Alternatively, both sides can be used as a differential output, which can be fed into a second differential amplifier
-stage to provide more amplification.
-Note that the two branches have opposite polarity: when one goes up, the other goes down.)&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/differential-pair.png"&gt;&lt;img alt="Schematic of a simple differential pair circuit.  The current sink sends a fixed current I through the differential pair.  If the two inputs are equal, the current is split equally between the two branches.  Otherwise, the branch with the higher input voltage gets most of the current." class="hilite" height="354" src="https://static.righto.com/images/tda7000/differential-pair-w300.png" title="Schematic of a simple differential pair circuit.  The current sink sends a fixed current I through the differential pair.  If the two inputs are equal, the current is split equally between the two branches.  Otherwise, the branch with the higher input voltage gets most of the current." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Schematic of a simple differential pair circuit.  The current sink sends a fixed current I through the differential pair.  If the two inputs are equal, the current is split equally between the two branches.  Otherwise, the branch with the higher input voltage gets most of the current.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The diagram below shows the locations of differential amps, voltage references, mixers, and current mirrors.
-As you can see, these circuits are extensively used in the TDA7000.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/die-blocks.jpg"&gt;&lt;img alt="The die with key circuits labeled." class="hilite" height="436" src="https://static.righto.com/images/tda7000/die-blocks-w800.jpg" title="The die with key circuits labeled." width="800" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The die with key circuits labeled.&lt;/div&gt;&lt;/p&gt;
-&lt;h2&gt;Tips on tracing out circuitry&lt;/h2&gt;
-&lt;p&gt;Over the years, I've found various techniques helpful for tracing out the circuitry in an IC.
-In this section, I'll describe some of those techniques.&lt;/p&gt;
-&lt;p&gt;First, take a look at the datasheet if available.
-In the case of the TDA7000, the datasheet and application note provide a detailed block diagram and a description
-of the functionality.&lt;span id="fnref:references"&gt;&lt;a class="ref" href="#fn:references"&gt;21&lt;/a&gt;&lt;/span&gt;
-Sometimes datasheets include a schematic of the chip, but don't be too trusting: datasheet schematics are often
-simplified.
-Moreover, different manufacturers may use wildly different implementations for the same part number.
-Patents can also be helpful, but they may be significantly different from the product.&lt;/p&gt;
-&lt;p&gt;Mapping the pinout in the datasheet to the pads on the die will make reverse engineering much easier.
-The power and ground pads are usually distinctive, with thick traces that go to all parts of the chip,
-as shown in the photo below.
-Once you have identified the power and ground pads, you can assign the other pads in sequence from the datasheet.
-Make sure that these pad assignments make sense. For instance, the TDA7000 datasheet shows special circuitry
-between pads 5 and 6 and between pads 13 and 14; the corresponding tuning diodes and RF transistors are visible on
-the die.
-In most chips, you can distinguish output pins by the large driver transistors next to the pad, but this
-turns out not to help with the TDA7000.
-Finally, note that chips sometimes have test pads that don't show up in the datasheet.
-For instance, the TDA7000 has a test pad, shown below; you can tell that it is a test pad because it doesn't
-have a bond wire.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/pads.jpg"&gt;&lt;img alt="Ground, power, and test pads in the TDA7000." class="hilite" height="203" src="https://static.righto.com/images/tda7000/pads-w500.jpg" title="Ground, power, and test pads in the TDA7000." width="500" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Ground, power, and test pads in the TDA7000.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;Once I've determined the power and ground pads, I trace out all the power and ground connections on the die.
-This makes it much easier to understand the circuits and also avoids the annoyance of following a highly-used signal around the
-chip only to discover that it is simply ground.
-Note that NPN transistors will have many collectors connected to power and emitters connected to ground, perhaps through
-resistors. 
-If you find the opposite situation, you probably have power and ground reversed.&lt;/p&gt;
-&lt;p&gt;For a small chip, a sheet of paper works fine for sketching out the transistors and their connections.
-But with a larger chip, I find that more structure is necessary to avoid getting mixed up in a maze of twisty little
-wires, all alike.
-My solution is to number each component and color each wire as I trace it out, as shown below.
-I use the program KiCad to draw the schematic, using the same transistor numbering.
-(The big advantage of KiCad over paper is that I can move circuits around to get a nicer layout.)&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/gimp-diagram.jpg"&gt;&lt;img alt="This image shows how I color the wires and number the components as I work on it. I use GIMP for drawing on the die, but any drawing program should work fine." class="hilite" height="366" src="https://static.righto.com/images/tda7000/gimp-diagram-w500.jpg" title="This image shows how I color the wires and number the components as I work on it. I use GIMP for drawing on the die, but any drawing program should work fine." width="500" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;This image shows how I color the wires and number the components as I work on it. I use GIMP for drawing on the die, but any drawing program should work fine.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;It works better to trace out the circuitry one area at a time, rather than chasing signals all over the chip.
-Chips are usually designed with locality, so try to avoid following signals for long distances until you've finished up one block.
-A transistor circuit normally needs to be connected to power (if you follow the collectors) and ground (if you follow the emitters).&lt;span id="fnref:connections"&gt;&lt;a class="ref" href="#fn:connections"&gt;11&lt;/a&gt;&lt;/span&gt;
-Completing the circuit between power and ground is more likely to give you a useful functional block than randomly tracing out a chain of transistors.
-(In other words, follow the bases last.)&lt;/p&gt;
-&lt;p&gt;Finally, I find that a circuit simulator such as LTspice is handy when trying to understand the behavior of mysterious transistor
-circuits. I'll often whip up a simulation of a small sub-circuit if its behavior is unclear.&lt;/p&gt;
-&lt;h2&gt;How FM radio and the TDA7000 work&lt;/h2&gt;
-&lt;p&gt;Before I explain how the TDA7000 chip works, I'll give some background on FM (Frequency Modulation).
-Suppose you're listening to a rock song on 97.3 FM.
-The number means that the radio station is transmitting at a &lt;em&gt;carrier&lt;/em&gt; frequency of 97.3 megahertz.
-The signal, perhaps a Beyoncé song, is encoded by slightly varying the frequency, increasing the frequency when
-the signal is positive and decreasing the frequency when the signal is negative.
-The diagram below illustrates frequency modulation; the input signal (red) modulates the output.
-Keep in mind that the modulation is highly exaggerated in the diagram; the modulation would be invisible in an accurate diagram
-since a radio broadcast changes the frequency by at most ±75 kHz, less than 0.1% of the carrier frequency.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/Frequency_Modulation.png"&gt;&lt;img alt="A diagram showing how a signal (red) modulates the carrier (green), yielding the frequency-modulated output (blue). Created by Gregors, CC BY-SA 2.0." class="hilite" height="375" src="https://static.righto.com/images/tda7000/Frequency_Modulation-w300.png" title="A diagram showing how a signal (red) modulates the carrier (green), yielding the frequency-modulated output (blue). Created by Gregors, CC BY-SA 2.0." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A diagram showing how a signal (red) modulates the carrier (green), yielding the frequency-modulated output (blue). Created by &lt;a href="https://commons.wikimedia.org/wiki/File:Frequency_Modulation.svg"&gt;Gregors&lt;/a&gt;, &lt;a href="CC BY-SA 2.0"&gt;CC BY-SA 2.0&lt;/a&gt;.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;FM radio's historical competitor is AM (Amplitude Modulation), which varies the height of the signal (the amplitude)
-rather than the frequency.&lt;span id="fnref:satellite"&gt;&lt;a class="ref" href="#fn:satellite"&gt;12&lt;/a&gt;&lt;/span&gt;
-One advantage of FM is that it is more resistant to noise than AM; an event such as lightning will interfere with the signal amplitude but will not change the frequency.
-Moreover, FM radio provides stereo, while AM radio is mono, but this is due to the implementation of radio stations, not a
-fundamental characteristic of FM versus AM.
-(The TDA7000 chip doesn't implement stereo.&lt;span id="fnref:stereo"&gt;&lt;a class="ref" href="#fn:stereo"&gt;13&lt;/a&gt;&lt;/span&gt;)
-Due to various factors, FM stations require more bandwidth than AM, so
-FM stations are spaced 200 kHz apart while AM stations are just 10 kHz apart.&lt;/p&gt;
-&lt;p&gt;An FM receiver such as the TDA7000 must demodulate the radio signal to recover the transmitted audio, converting the changing frequency into a changing signal level.
-FM is more difficult to demodulate than AM, which can literally be done with a piece of rock: lead sulfide in a &lt;a href="https://en.wikipedia.org/wiki/Crystal_detector"&gt;crystal detector&lt;/a&gt;.
-There are several ways to implement an FM demodulator; this chip uses a technique called a quadrature detector.
-The key to a quadrature detector is a circuit that shifts the phase, with the amount of phase shift depending on the frequency.
-The detector shifts the signal by approximately 90º, multiplies it by the original signal, and then smooths it out with a low-pass filter.
-If you do this with a sine wave and a 90º phase shift, the result turns out to be 0.
-But since the phase shift depends on the frequency, a higher frequency gets shifted by more than 90º while a lower frequency gets shifted by less than 90º.
-The final result turns out to be approximately linear with the frequency, positive for higher frequencies and negative for lower frequencies.
-Thus, the FM signal is converted into the desired audio signal.&lt;/p&gt;
-&lt;p&gt;Like most radios, the TDA7000 uses a technique called superheterodyning that was invented around 1917.
-The problem is that FM radio stations use frequencies from 88.0 MHz to 108.0 MHz.
-These frequencies are too high to conveniently handle on a chip.
-Moreover, it is difficult to design a system that can process a wide range of frequencies.
-The solution is to shift the desired radio station's signal to a frequency that is fixed and much lower.
-This frequency is called the &lt;em&gt;intermediate frequency&lt;/em&gt;.
-Although FM radios commonly use an intermediate frequency of 10.7 MHz, this was still too high for the TDA7000,
-so the designers used an intermediate frequency of just 70 kilohertz.
-This frequency shift is accomplished through superheterodyning.&lt;/p&gt;
-&lt;p&gt;For example, suppose you want to listen to the radio station at 97.3 MHz.
-When you tune to this station, you are actually tuning the &lt;em&gt;local oscillator&lt;/em&gt; to a frequency that is 70 kHz lower,
-97.23 MHz in this case.
-The local oscillator signal and the radio signal are mixed by multiplying them. 
-If you multiply two sine waves, you get one sine wave at the difference of the frequencies and another sine wave at
-the sum of the frequencies.
-In this case, the two signals are at 70 kHz and 194.53 MHz. 
-A low-pass filter (the &lt;em&gt;IF filter&lt;/em&gt;) discards everything above 70 kHz, leaving just the desired radio station,
-now at a fixed and conveniently low frequency.
-The rest of the radio can then be optimized to work at 70 kHz.&lt;/p&gt;
-&lt;h3&gt;The Gilbert cell multiplier&lt;/h3&gt;
-&lt;p&gt;But how do you multiply two signals? This is accomplished with a circuit called a Gilbert cell.&lt;span id="fnref:multiply"&gt;&lt;a class="ref" href="#fn:multiply"&gt;14&lt;/a&gt;&lt;/span&gt;
-This circuit takes two differential inputs, multiplies them, and produces a differential output.
-The Gilbert cell is a bit tricky to understand,&lt;span id="fnref:gilbert-cell"&gt;&lt;a class="ref" href="#fn:gilbert-cell"&gt;15&lt;/a&gt;&lt;/span&gt; but you can think of it as a stack of differential amplifiers,
-with the current directed along one of four paths, depending on which transistors turn on.
-For instance, if the A and B inputs are both positive, current will flow through the leftmost transistor,
-labeled "pos×pos".
-Likewise, if the A and B inputs are both negative, current flows through the rightmost transistor,
-labeled "neg×neg".
-The outputs from both transistors are connected, so both cases produce a positive output.
-Conversely, if one input is positive and the other is negative, current flows through one of the middle transistors,
-producing a negative output.
-Since the multiplier handles all four cases of positive and negative inputs, it is called a "four-quadrant" multiplier.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/gilbert-cell2.jpg"&gt;&lt;img alt="Schematic of a Gilbert cell." class="hilite" height="352" src="https://static.righto.com/images/tda7000/gilbert-cell2-w350.jpg" title="Schematic of a Gilbert cell." width="350" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Schematic of a Gilbert cell.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;Although the Gilbert cell is an uncommon circuit in general, the TDA7000 uses it in multiple places.
-The first mixer implements the superheterodyning.
-A second mixer provides the FM demodulation, multiplying signals in the quadrature detector described earlier.
-The TDA7000 also uses a mixer for its correlator, which determines if the chip is tuned to a station or not.&lt;span id="fnref:correlator"&gt;&lt;a class="ref" href="#fn:correlator"&gt;16&lt;/a&gt;&lt;/span&gt;
-Finally, a Gilbert cell switches the audio off when the radio is not properly tuned.
-On the die, the Gilbert cell has a nice symmetry that reflects the schematic.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/gilbert-cell-die.jpg"&gt;&lt;img alt="This is the Gilbert cell for the first mixer. It has capacitors on either side." class="hilite" height="309" src="https://static.righto.com/images/tda7000/gilbert-cell-die-w300.jpg" title="This is the Gilbert cell for the first mixer. It has capacitors on either side." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;This is the Gilbert cell for the first mixer. It has capacitors on either side.&lt;/div&gt;&lt;/p&gt;
-&lt;h3&gt;The voltage-controlled oscillator&lt;/h3&gt;
-&lt;p&gt;One of the trickiest parts of the TDA7000 design is how it manages to use an intermediate frequency of just 70
-kilohertz.
-The problem is that 
-broadcast FM has a "modulation frequency deviation" of 75 kHz, which means that the broadcast frequency varies by
-up to ±75 kHz.
-The mixer shifts the broadcast frequency down to 70 kHz, but the shifted frequency will vary by the same amount
-as the received signal.
-How can you have a 70 kilohertz signal that varies by 75 kilohertz? What happens when the frequency goes negative?&lt;/p&gt;
-&lt;p&gt;The solution is that the local oscillator frequency (i.e., the frequency that the radio is tuned to) is continuously
-modified to track the variation in the broadcast frequency.
-Specifically, a change in the received frequency causes the local oscillator frequency to change, but only by 80% as much.
-For instance, if the received frequency decreases by 5 hertz, the local oscillator frequency is decreased by 4 hertz.
-Recall that the intermediate frequency is the difference between the two frequencies, generated by the mixer,
-so the intermediate frequency will decrease by just 1 hertz, not 5 hertz.
-The result is that as the broadcast frequency changes by ±75 kHz, the local oscillator frequency changes by
-just ±15 kHz, so it never goes negative.&lt;/p&gt;
-&lt;p&gt;How does the radio constantly adjust the frequency?
-The fundamental idea of FM is that the frequency shift corresponds to the output audio signal.
-Since the output signal tracks the frequency change, the output signal can be used to modify the local
-oscillator's frequency, using a &lt;em&gt;voltage-controlled oscillator&lt;/em&gt;.&lt;span id="fnref:fll"&gt;&lt;a class="ref" href="#fn:fll"&gt;17&lt;/a&gt;&lt;/span&gt;
-Specifically, the circuit uses special "varicap" diodes that vary their capacitance based on the voltage that is applied.
-As described earlier, the thickness of a diode's "depletion region" depends on the voltage applied, so the
-diode's capacitance will vary with voltage.
-It's not a great capacitor, but it is good enough to adjust the frequency.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/diode-diagram.jpg"&gt;&lt;img alt="The varicap diodes allow the local oscillator frequency to be adjusted." class="hilite" height="365" src="https://static.righto.com/images/tda7000/diode-diagram-w400.jpg" title="The varicap diodes allow the local oscillator frequency to be adjusted." width="400" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The varicap diodes allow the local oscillator frequency to be adjusted.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The image above shows how these diodes appear on the die. The diodes are relatively large and located between
-two bond pads.
-The two diodes have interdigitated "fingers"; this increases the capacitance as described earlier with the "comb capacitor".
-The slightly grayish "background" region is the P-type silicon, with a silicon control line extending to the right.
-(Changing the voltage on this line changes the capacitance.)
-Regions of N-type silicon are underneath the metal fingers, forming the PN junctions of the diodes.&lt;/p&gt;
-&lt;p&gt;Keep in mind that most of the radio tuning is performed with a variable capacitor that
-is external to the chip and adjusts the frequency from 88 MHz to 108 MHz. The capacitance of the diodes
-provides the  much smaller adjustment of ±60 kHz.
-  Thus, the diodes only need to provide a small capacitance shift.&lt;/p&gt;
-&lt;p&gt;The VCO and diodes will also adjust the frequency to lock onto the station if the tuning is off by a moderate amount, say, 100 kHz. However, if the tuning is off by a large amount, say, 200 kHz, the FM detector has a "sideband" and the VCO can erroneously lock onto this sideband. This is a problem because the sideband is weak and nonlinear so reception will be bad and will have harmonic distortion. To avoid this problem, the correlator will detect that the tuning is too far off (i.e. the local oscillator is way off from 70 kHz) and will replace the audio with white noise. Thus, the user will realize that they aren't on the station and adjust the tuning, rather than listening to distorted audio and blaming the radio.&lt;/p&gt;
-&lt;h3&gt;Noise source&lt;/h3&gt;
-&lt;p&gt;Where does the radio get the noise signal to replace distorted audio?
-The noise is generated from the circuit below, which uses the thermal noise from diodes, amplified by
-a differential amplifier.
-Specifically, each side of the differential amplifier is connected to two transistors that are wired as diodes
-(using the base-emitter junction).
-Random thermal fluctuations in the transistors will produce small voltage changes on either side of the amplifier.
-The amplifier boosts these fluctuations,
-creating the white noise output.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/noise-schematic.jpg"&gt;&lt;img alt="The circuit to generate white noise." class="hilite" height="310" src="https://static.righto.com/images/tda7000/noise-schematic-w400.jpg" title="The circuit to generate white noise." width="400" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The circuit to generate white noise.&lt;/div&gt;&lt;/p&gt;
-&lt;h3&gt;Layout tricks and unusual transistors&lt;/h3&gt;
-&lt;p&gt;Because this chip has just one layer of metal, the designers had to go to considerable effort to connect
-all the components without wires crossing.
-One common technique to make routing easier is to separate a transistor's emitter, collector, and base,
-allowing wires to pass over the transistor.
-The transistor below is an example. Note that the collector, base, and emitter have been stretched apart,
-allowing one wire to pass between the collector and the base, while two more
-pass between the base and the emitter.
-Moreover, the transistor layout is flexible: this one has the base in the middle, while many others have the
-emitter in the middle. (Putting the collector in the middle won't work since the base needs to be next to the emitter.)&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/transistor-layout.jpg"&gt;&lt;img alt="A transistor with gaps between the collector, base, and emitter." class="hilite" height="123" src="https://static.righto.com/images/tda7000/transistor-layout-w300.jpg" title="A transistor with gaps between the collector, base, and emitter." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A transistor with gaps between the collector, base, and emitter.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The die photo below illustrates a few more routing tricks.
-This photo shows one collector, three emitters, and four bases, but there are three transistors.
-How does that work?
-First, these three transistors are in the same isolation region, so they share the same "tub" of N-silicon.
-If you look back at the cross-section of an NPN transistor, you'll see that this tub is connected to the collector contact.
-Thus, all three transistors share the same collector.&lt;span id="fnref:collectors"&gt;&lt;a class="ref" href="#fn:collectors"&gt;18&lt;/a&gt;&lt;/span&gt;
-Next, the two bases on the left are connected to the same gray P-silicon. Thus, the two base contacts are
-connected and function as a single base.
-In other words, this is a trick to connect the two base wires together through the silicon,
-passing under the four other metal wires in the way.
-Finally, the two transistors on the right have the emitter and base slightly separated so a wire can pass between them.
-When reverse-engineering a chip, be on the lookout for unusual transistor layouts such as these.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/transistors.jpg"&gt;&lt;img alt="Three transistors with an unusual layout." class="hilite" height="148" src="https://static.righto.com/images/tda7000/transistors-w600.jpg" title="Three transistors with an unusual layout." width="600" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Three transistors with an unusual layout.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;When all else failed, the designers could use a "cross-under" to let a wire pass under other wires.
-The cross-under is essentially a resistor with a relatively low resistance, formed from N-type silicon (pink
-in the die photo below).
-Because silicon has much higher resistance than metal, cross-unders are avoided unless necessary.
-I see just two cross-unders in the TDA7000.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/cross-under.jpg"&gt;&lt;img alt="A cross-under in the TDA7000." class="hilite" height="151" src="https://static.righto.com/images/tda7000/cross-under-w300.jpg" title="A cross-under in the TDA7000." width="300" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A cross-under in the TDA7000.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;The circuit that caused me the most difficulty is the noise generator below.
-The transistor highlighted in red below looks straightforward: a resistor is connected to the collector, which is connected to the base.
-However, the transistor turned out to be completely different: the collector (red arrow) is on the other side of the circuit and this collector is shared with five other transistors.
-The structure that I thought was the collector is simply the contact at the end of the resistor, connected to the base.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/noise-annotated.jpg"&gt;&lt;img alt="The transistors in the noise generator, with a tricky transistor highlighted." class="hilite" height="362" src="https://static.righto.com/images/tda7000/noise-annotated-w400.jpg" title="The transistors in the noise generator, with a tricky transistor highlighted." width="400" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The transistors in the noise generator, with a tricky transistor highlighted.&lt;/div&gt;&lt;/p&gt;
-&lt;h2&gt;Conclusions&lt;/h2&gt;
-&lt;p&gt;The TDA7000 almost didn't become a product.
-It was invented in 1977 by two engineers at the Philips research labs in the Netherlands.
-Although Philips was an innovative consumer electronics company in the 1970s, the Philips radio group
-wasn't interested in an FM radio chip.
-However, a rogue factory manager built a few radios with the chips and sent them to Japanese companies.
-The Japanese companies loved the chip and ordered a million of them, convincing Philips to sell the chips.&lt;/p&gt;
-&lt;p&gt;The TDA7000 became a product in 1983&amp;mdash;six years after its creation&amp;mdash;and reportedly more than 5 billion have now been sold.&lt;span id="fnref:spectrum"&gt;&lt;a class="ref" href="#fn:spectrum"&gt;19&lt;/a&gt;&lt;/span&gt;
-Among other things, the chip allowed an FM radio to be built into a wristwatch, with the headphone serving as an antenna.
-Since the TDA7000 vastly simplified the construction of a radio, the chip was also popular with electronics hobbyists.
-&lt;a href="https://archive.org/details/electronics-the-maplin-magazine/Maplin-Electronics-1988-06-027/mode/2up"&gt;Hobbyist&lt;/a&gt;
-&lt;a href="https://archive.org/details/PopularElectronics199405/page/n72/mode/1up"&gt;magazines&lt;/a&gt;
-provided &lt;a href="https://archive.org/details/radioreceiverpro00unse/page/255/mode/1up"&gt;plans&lt;/a&gt; and the
-chip could be obtained from Radio Shack.&lt;span id="fnref:radio-shack"&gt;&lt;a class="ref" href="#fn:radio-shack"&gt;20&lt;/a&gt;&lt;/span&gt;&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/wristwatch.jpg"&gt;&lt;img alt="A wristwatch using the TDA7010T, the Small Outline package version of the TDA7000.
-From FM receivers for mono and stereo on a single chip, Philips Technical Review." class="hilite" height="282" src="https://static.righto.com/images/tda7000/wristwatch-w400.jpg" title="A wristwatch using the TDA7010T, the Small Outline package version of the TDA7000.
-From FM receivers for mono and stereo on a single chip, Philips Technical Review." width="400" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;A wristwatch using the TDA7010T, the Small Outline package version of the TDA7000.
-From &lt;a href="https://www.cool386.com/tda7000/technical_review.pdf"&gt;FM receivers for mono and stereo on a single chip&lt;/a&gt;, Philips Technical Review.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;Why reverse engineer a chip such as the TDA7000?
-In this case, I was answering some questions for the IEEE microchips exhibit, but even when reverse engineering
-isn't particularly useful, I enjoy discovering the logic behind the
-mysterious patterns on the die.
-Moreover, the TDA7000 is a nice chip for reverse engineering because it has large features that are easy to follow,
-but it also has many different circuits.
-Since the chip has over 100 transistors, you might want to start with a simpler chip, but the TDA7000 is a good
-exercise if you want to increase your reverse-engineering skills.
-If you want to check your results, my schematic of the TDA7000 is &lt;a href="https://static.righto.com/images/tda7000/schematic2.pdf"&gt;here&lt;/a&gt;; I don't guarantee 100% accuracy :-)
-In any case, I hope you have enjoyed this look at reverse engineering.&lt;/p&gt;
-&lt;p&gt;Follow me on
-Bluesky (&lt;a href="https://bsky.app/profile/righto.com"&gt;@righto.com&lt;/a&gt;),
-Mastodon (&lt;a href="https://oldbytes.space/@kenshirriff"&gt;@kenshirriff@oldbytes.space&lt;/a&gt;),
-or &lt;a href="http://www.righto.com/feeds/posts/default"&gt;RSS&lt;/a&gt;.
-(I've given up on Twitter.)
-Thanks to Daniel Mitchell for asking me about the TDA7000 and providing the die photo; be sure to
-check out the IEEE Chip Hall of Fame's &lt;a href="https://spectrum.ieee.org/chip-hall-of-fame-philips-tda7000-fm-receiver"&gt;TDA7000 article&lt;/a&gt;.&lt;/p&gt;
-&lt;h2&gt;Notes and references&lt;/h2&gt;
-&lt;div class="footnote"&gt;
-&lt;ol&gt;
-&lt;li id="fn:first-radio"&gt;
-&lt;p&gt;The first "radio-on-a-chip" was probably the Ferranti &lt;a href="https://en.wikipedia.org/wiki/ZN414"&gt;ZN414&lt;/a&gt; from 1973, which implemented an AM radio.
-An AM radio receiver is much simpler than an FM receiver (you really just need a diode), explaining why the
-AM radio ZN414 was a decade earlier than the FM radio TDA7000.
-As a 1973 article &lt;a href="https://www.worldradiohistory.com/Archive-Electronics/70s/73/Electronics-1973-08-16.pdf#page=40"&gt;stated&lt;/a&gt;, "There are so few transistors in most AM radios that set manufacturers
-see little profit in developing new designs around integrated circuits merely to shave already low
-semiconductor costs."
-The ZN414 has just three pins and comes in a plastic package resembling a
-transistor.
-The ZN414 contains only &lt;a href="https://www.worldradiohistory.com/Archive-Radio-Electronics/70s/1973/Radio-Electronics-1973-10.pdf#page=47"&gt;10 transistors&lt;/a&gt;, compared to about 132 in the TDA7000.&amp;#160;&lt;a class="footnote-backref" href="#fnref:first-radio" title="Jump back to footnote 1 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:isolation"&gt;
-&lt;p&gt;The transistors are isolated by the P+ band that surrounds them. Because this band is tied to ground, it is at a lower
-voltage than the neighboring N regions.
-As a result, the PN border between transistor regions acts as a reverse-biased diode PN junction and current can't flow.
-(For current to flow, the P region must be positive and the N region must be negative.)&lt;/p&gt;
-&lt;p&gt;The invention of this isolation technique was a key step in making integrated circuits practical.
-In earlier integrated circuits, the regions were physically separated and the gaps were filled with non-conductive
-epoxy. This manufacturing process was both difficult and unreliable.&amp;#160;&lt;a class="footnote-backref" href="#fnref:isolation" title="Jump back to footnote 2 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:pnp"&gt;
-&lt;p&gt;NPN transistors perform better than PNP transistors due to semiconductor physics.
-Specifically, current in NPN transistors is primarily carried by electrons, while current in PNP transistors
-is primarily carried by "holes", the positively-charged absence of an electron.
-It turns out that electrons travel better in silicon than holes&amp;mdash;their "mobility" is higher.&lt;/p&gt;
-&lt;p&gt;Moreover, the lateral construction of a PNP transistor results in a worse transistor
-than the vertical construction of an NPN transistor.
-Why can't you just swap the P and N domains to make a vertical PNP transistor?
-The problem is that the doping elements aren't interchangeable: boron is used to create P-type silicon, but
-it diffuses too rapidly and isn't soluble enough in silicon to make a good vertical PNP transistor.
-(See page 280 of &lt;a href="https://amzn.to/46DUEna"&gt;The Art of Analog Layout&lt;/a&gt; for details).
-Thus, ICs are designed to use NPN transistors instead of PNP transistors as much as possible.&amp;#160;&lt;a class="footnote-backref" href="#fnref:pnp" title="Jump back to footnote 3 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:resistance"&gt;
-&lt;p&gt;The resistance of a silicon resistor is proportional to its length divided by its width.
-(This makes sense since increasing the length is like putting resistors in series, while increasing the width is
-like putting resistors in parallel.)
-When you divide length by width, the units cancel out, so 
-the resistance of silicon is described with the curious unit ohms per square (Ω/□).
-(If a resistor is 5 mm long and 1 mm wide, you can think of it as five squares in a chain; the same if it is
-5 µm by 1 µm. It has the same resistance in both cases.)&lt;/p&gt;
-&lt;p&gt;A few resistances are mentioned on the TDA7000 schematic in the datasheet. By measuring the corresponding resistors on the die, I calculate
-that the resistance on the die is about 200 ohms per square (Ω/□).&amp;#160;&lt;a class="footnote-backref" href="#fnref:resistance" title="Jump back to footnote 4 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:capacitors"&gt;
-&lt;p&gt;See &lt;a href="https://amzn.to/46DUEna"&gt;The Art of Analog Layout&lt;/a&gt; page 197 for more information on junction capacitors.&amp;#160;&lt;a class="footnote-backref" href="#fnref:capacitors" title="Jump back to footnote 5 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:emitter"&gt;
-&lt;p&gt;You might wonder about the names "emitter" and "collector"; it seems backward that current flows from the
-collector to the emitter.
-The reason is that in an NPN transistor, the emitter emits electrons, they flow to the collector, and the
-collector collects them.
-The confusion arises because Benjamin Franklin arbitrarily stated that current flows from positive to negative.
-Unfortunately this "conventional current" flows in the opposite direction from the actual electrons.
-On the other hand, a PNP transistor uses holes&amp;mdash;the absence of electrons&amp;mdash;to transmit current.
-Positively-charged holes flow from the PNP transistor's emitter to the collector, so the flow of charge
-carriers matches the "conventional current" and the names "emitter" and "collector" make more sense.&amp;#160;&lt;a class="footnote-backref" href="#fnref:emitter" title="Jump back to footnote 6 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:mirrors"&gt;
-&lt;p&gt;The basic current mirror circuit isn't always accurate enough.
-The TDA7000's current mirrors improve the accuracy by adding &lt;a href="https://www.allaboutcircuits.com/textbook/designing-analog-chips/current-mirrors/improved-bipolar-current-mirrors/"&gt;emitter degeneration resistors&lt;/a&gt;.
-Other chips use additional transistors for accuracy; some circuits  are &lt;a href="https://wiki.analog.com/university/courses/electronics/text/chapter-11#imperfections_of_the_simple_mirror"&gt;here&lt;/a&gt;.&amp;#160;&lt;a class="footnote-backref" href="#fnref:mirrors" title="Jump back to footnote 7 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:reference"&gt;
-&lt;p&gt;The reference voltages are produced with versions of the circuit below, with the output voltage controlled
-by the resistor values.
-In more detail, the bottom transistor is wired as a diode, providing a voltage drop of 0.6V.
-Since the upper transistor acts as an emitter follower,
-its base "should" be at 1.2V.
-The resistors form a feedback loop with the base: the current (I) will adjust until the voltage drop across R1
-yields a base voltage of 1.2V.
-The fixed current (I) through the circuit produces a voltage drop across R1 and R2, determining the output voltage.
-(This circuit isn't a voltage regulator; it assumes that the supply voltage is stable.)&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/voltage-reference.jpg"&gt;&lt;img alt="The voltage reference circuit." class="hilite" height="349" src="https://static.righto.com/images/tda7000/voltage-reference-w250.jpg" title="The voltage reference circuit." width="250" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The voltage reference circuit.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;Note that this circuit will produce a reference voltage between 0.6V and 1.2V.
-Without the lower transistor, the voltage would be below 0.6V, which is too low for the current sink circuit.
-A closer examination of the circuit shows that the output voltage depends on the &lt;em&gt;ratio&lt;/em&gt; between the resistances,
-not the absolute resistances.
-This is beneficial since, as explained earlier, resistors on integrated circuits have inaccurate absolute resistances,
-but the ratios are much more constant.&amp;#160;&lt;a class="footnote-backref" href="#fnref:reference" title="Jump back to footnote 8 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:differential"&gt;
-&lt;p&gt;Differential pairs are also called long-tailed pairs.
-According to &lt;a href="https://www.amazon.com/gp/product/0470245999/ref=as_li_tl?ie=UTF8&amp;amp;camp=1789&amp;amp;creative=390957&amp;amp;creativeASIN=0470245999&amp;amp;linkCode=as2&amp;amp;tag=rightocom&amp;amp;linkId=M7Y4IGG5INYYFPEW"&gt;Analysis and Design of Analog Integrated Circuits&lt;/a&gt;, differential pairs are "perhaps the most widely used two-transistor subcircuits in monolithic analog circuits." (p214)&lt;/p&gt;
-&lt;p&gt;Note that the transistors in the differential pair act like an emitter follower controlled by the higher input.
-That is, the emitters will be 0.6 volts below the &lt;em&gt;higher&lt;/em&gt; base voltage.
-This is important since it shuts off the transistor with the lower base.
-(For example, if you put 2.1 volts in one base and 2.0 volts in the other base, you might expect that the base voltages
-would turn both transistors on. But the emitters are forced to 1.5 volts (2.1 - 0.6).
-The base-emitter voltage of the second transistor is now 0.5 volts (2.0 - 1.5), which is not enough to turn
-the transistor on.)&amp;#160;&lt;a class="footnote-backref" href="#fnref:differential" title="Jump back to footnote 9 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:op-amps"&gt;
-&lt;p&gt;Filters are very important to the TDA7000 and these filters are implemented by op-amps.
-If you want details, take a look at the
-&lt;a href="https://www.tel.uva.es/personales/tri/radio_TDA7000.pdf"&gt;application note&lt;/a&gt;, which describes the
-"second-order low-pass Sallen-Key" filter, first-order high-pass filter, active all-pass filter, and other
-filters.&amp;#160;&lt;a class="footnote-backref" href="#fnref:op-amps" title="Jump back to footnote 10 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:connections"&gt;
-&lt;p&gt;Most transistor circuits connect (eventually) to power and ground.
-One exception is open-collector outputs or other circuits with a pull-up resistor outside the chip.&amp;#160;&lt;a class="footnote-backref" href="#fnref:connections" title="Jump back to footnote 11 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:satellite"&gt;
-&lt;p&gt;Nowadays, satellite radio such as SiriusXM provides another competitor to FM radio.
-SiriusXM uses QPSK (Quadrature Phase-Shift Keying), which encodes a digital signal by encoding pairs of bits
-using one of four different phase shifts.&amp;#160;&lt;a class="footnote-backref" href="#fnref:satellite" title="Jump back to footnote 12 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:stereo"&gt;
-&lt;p&gt;FM stereo is broadcast in a clever way that allows it to be backward-compatible with mono FM receivers.
-Specifically, the mono signal consists of the sum of the left and right channels, so you hear both channels combined.
-For stereo, the difference between the channels is also transmitted: the left channel minus the right channel.
-Adding this to the mono signal gives you the desired left channel, while subtracting this from the mono signal gives you the desired right channel.
-This stereo signal is shifted up in frequency using a somewhat tricky modulation scheme, occupying the audio frequency range from 23 kHz to 53 kHz, while the mono signal occupies the range 0 kHz to 15 kHz.
-(Note: these channels are combined to make an audio-frequency signal &lt;em&gt;before&lt;/em&gt; the frequency modulation.) A mono FM receiver uses a low-pass filter to strip out the stereo signal so you hear the mono channel, while a stereo FM receiver has the circuitry to shift the stereo signal down and then add or subtract it.
-A later chip, the &lt;a href="https://www.futurlec.com/Philips/TDA7021T.shtml"&gt;TDA7021T&lt;/a&gt;, supported a stereo signal, although it required a separate stereo decoder chip (&lt;a href="https://www.futurlec.com/Philips/TDA7040T.shtml"&gt;TDA7040T&lt;/a&gt;)to generate the left and right channels.&amp;#160;&lt;a class="footnote-backref" href="#fnref:stereo" title="Jump back to footnote 13 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:multiply"&gt;
-&lt;p&gt;A while ago, I wrote about the Rockwell &lt;a href="https://www.righto.com/2020/09/how-to-multiply-currents-inside.html"&gt;RC4200&lt;/a&gt; analog multiplier chip.
-It uses a completely different technique from the Gilbert cell, essentially adding logarithms
-to perform multiplication.&amp;#160;&lt;a class="footnote-backref" href="#fnref:multiply" title="Jump back to footnote 14 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:gilbert-cell"&gt;
-&lt;p&gt;For a detailed explanation of the Gilbert cell, see &lt;a href="https://pa3fwm.nl/technotes/tn34-gilbert-cell-mixer.html"&gt;Gilbert cell mixers&lt;/a&gt;.&amp;#160;&lt;a class="footnote-backref" href="#fnref:gilbert-cell" title="Jump back to footnote 15 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:correlator"&gt;
-&lt;p&gt;The TDA7000's correlator determines if the radio is correctly tuned or not.
-The idea is to multiply the signal by the signal delayed by half a cycle (180º) and inverted.
-If the signal is valid, the two signals match, giving a uniformly positive product.
-But if the frequency is off, the delay will be off, the signals won't match, and the product will be lower.
-Likewise, if the signal is full of noise, the signals won't match.&lt;/p&gt;
-&lt;p&gt;If the radio is mistuned, the audio is muted: the correlator provides the mute control signal.
-Specifically, when tuned properly, you hear the audio output, but when not tuned, the audio is replaced with a white noise signal, providing an indication that the tuning is wrong.
-The muting is accomplished with a Gilbert cell, but in a slightly unusual way.
-Instead of using differential inputs, the output audio is fed into one input branch and a white noise signal is fed into the other input branch.
-The mute control signal is fed into the upper transistors, selecting either the audio or the white noise.
-You can think of it as multiplying by +1 to get the audio and multiplying by -1 to get the noise.&amp;#160;&lt;a class="footnote-backref" href="#fnref:correlator" title="Jump back to footnote 16 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:fll"&gt;
-&lt;p&gt;The circuit to track the frequency is called a Frequency-Locked Loop; it is analogous to a Phase-Locked Loop,
-except that the phase is not tracked.&amp;#160;&lt;a class="footnote-backref" href="#fnref:fll" title="Jump back to footnote 17 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:collectors"&gt;
-&lt;p&gt;Some chips genuinely have transistors with multiple collectors, typically PNP transistors in current mirrors to produce multiple currents.
-Often these collectors have different sizes to generate different currents.
-NPN transistors with multiple emitters are used in TTL logic gates, while NPN transistors with multiple collectors are used in Integrated Injection Logic, a short-lived logic family from the 1970s.&amp;#160;&lt;a class="footnote-backref" href="#fnref:collectors" title="Jump back to footnote 18 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:spectrum"&gt;
-&lt;p&gt;The history of the TDA7000 is based on the IEEE Spectrum article &lt;a href="https://spectrum.ieee.org/chip-hall-of-fame-philips-tda7000-fm-receiver"&gt;Chip Hall of Fame: Philips TDA7000 FM Receiver&lt;/a&gt;.
-Although the article claims that "more than 5 billion TDA7000s and variants have been sold", I'm a bit skeptical
-since that is more than the world's population at the time.
-Moreover, &lt;a href="https://www.cool386.com/tda7000/tda7000.html"&gt;this detailed page&lt;/a&gt; on the TDA7000 states that
-the TDA7000 "found its way into a very few commercially made products".&amp;#160;&lt;a class="footnote-backref" href="#fnref:spectrum" title="Jump back to footnote 19 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:radio-shack"&gt;
-&lt;p&gt;The TDA7000 was sold at stores such as Radio Shack;
-the listing below is from the 1988 catalog.&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/radio-shack.jpg"&gt;&lt;img alt="The TDA7000 was listed in the 1988 Radio Shack Catalog." class="hilite" height="290" src="https://static.righto.com/images/tda7000/radio-shack-w350.jpg" title="The TDA7000 was listed in the 1988 Radio Shack Catalog." width="350" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;The TDA7000 was listed in the &lt;a href="https://www.radioshackcatalogs.com/flipbook/1988_radioshack_catalog.html?fb3d-page=92"&gt;1988 Radio Shack Catalog&lt;/a&gt;.&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;&lt;!-- --&gt;&amp;#160;&lt;a class="footnote-backref" href="#fnref:radio-shack" title="Jump back to footnote 20 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li id="fn:references"&gt;
-&lt;p&gt;The TDA7000 is well documented, including the
-&lt;a href="https://www.futurlec.com/Philips/TDA7000.shtml"&gt;datasheet&lt;/a&gt;, &lt;a href="https://www.tel.uva.es/personales/tri/radio_TDA7000.pdf"&gt;application note&lt;/a&gt;,
-a &lt;a href="https://www.cool386.com/tda7000/technical_review.pdf"&gt;technical review&lt;/a&gt;,
-an &lt;a href="https://www.worldradiohistory.com/Archive-Company-Publications/Philips-Technical-Review/Electronic-Compoinents/Electronic-Components-&amp;amp;-Apps-Vol-5-No-3.pdf?page=32"&gt;article&lt;/a&gt;,
-and &lt;a href="https://patents.google.com/patent/NL8200959A/en"&gt;Netherlands&lt;/a&gt; and
-&lt;a href="https://patents.google.com/patent/US4523328A/en"&gt;US&lt;/a&gt; patents.&lt;/p&gt;
-&lt;p&gt;The die photo is from
-&lt;a href="https://history.ieee.org/programs/ieee-global-museum/microchips-that-shook-the-world/"&gt;IEEE Microchips that Shook the World&lt;/a&gt; and the history is from &lt;a href="https://spectrum.ieee.org/chip-hall-of-fame-philips-tda7000-fm-receiver"&gt;IEEE Chip Hall of Fame: Philips TDA7000 FM Receiver&lt;/a&gt;.
-The &lt;a href="https://www.cool386.com/tda7000/tda7000.html"&gt;Cool386 page on the TDA7000&lt;/a&gt; has collected a large amount
-of information and is a useful resource.&lt;/p&gt;
-&lt;p&gt;The application note has a detailed block diagram, which makes reverse engineering easier:&lt;/p&gt;
-&lt;p&gt;&lt;a href="https://static.righto.com/images/tda7000/tda7000-block-diagram.jpg"&gt;&lt;img alt="Block diagram of the TDA7000 with external components. From the TDA7000 application note 192" class="hilite" height="626" src="https://static.righto.com/images/tda7000/tda7000-block-diagram-w700.jpg" title="Block diagram of the TDA7000 with external components. From the TDA7000 application note 192" width="700" /&gt;&lt;/a&gt;&lt;div class="cite"&gt;Block diagram of the TDA7000 with external components. From the &lt;a href="https://www.tel.uva.es/personales/tri/radio_TDA7000.pdf"&gt;TDA7000 application note 192&lt;/a&gt;&lt;/div&gt;&lt;/p&gt;
-&lt;p&gt;If you're interested in analog chips, I highly recommend the book 
-&lt;em&gt;Designing Analog Chips&lt;/em&gt;, written by Hans Camenzind, the inventor of the famous 555 timer.
-The free PDF is &lt;a href="http://www.designinganalogchips.com/"&gt;here&lt;/a&gt; or get the &lt;a href="https://amzn.to/40N1Aut"&gt;book&lt;/a&gt;.&lt;/p&gt;
-&lt;p&gt;&lt;!-- --&gt;&amp;#160;&lt;a class="footnote-backref" href="#fnref:references" title="Jump back to footnote 21 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ol&gt;
-&lt;/div&gt;
-</description>
-      <guid isPermaLink="true">tag:blogger.com,1999:blog-6264947694886887540.post-2494871487466089942</guid>
-      <pubDate>Sat, 02 Aug 2025 08:10:00 -0700</pubDate>
     </item>
   </channel>
 </rss>
