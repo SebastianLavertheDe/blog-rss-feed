@@ -5,7 +5,7 @@
     <link>https://it-notes.dragas.net</link>
     <description>Scattered IT Notes - by Stefano Marinelli</description>
     <language>en</language>
-    <lastBuildDate>Fri, 11 Dec 2026 14:19:43 +0000</lastBuildDate>
+    <lastBuildDate>Sat, 12 Dec 2026 07:31:17 +0000</lastBuildDate>
     <item>
       <title>The Links We Leave Behind</title>
       <link>https://it-notes.dragas.net/2026/12/08/the-links-we-leave-behind/</link>
@@ -2411,7 +2411,8 @@ system at three in the morning when something goes wrong.  &lt;/p&gt;
     <item>
       <title>Self-hosting your Mastodon media with SeaweedFS</title>
       <link>https://it-notes.dragas.net/2025/11/06/self-hosting-your-mastodon-media-with-seaweedfs/</link>
-      <description>&lt;p&gt;&lt;img src="https://images.unsplash.com/photo-1611926653458-09294b3142bf?crop=entropy&amp;cs=tinysrgb&amp;fit=max&amp;fm=jpg&amp;ixid=MnwxMTc3M3wwfDF8c2VhcmNofDR8fHNvY2lhbCUyMG5ldHdvcmt8ZW58MHx8fHwxNjY5MTI0MzQ5&amp;ixlib=rb-4.0.3&amp;q=80&amp;w=2000" alt="Self-hosting your Mastodon media with SeaweedFS"&gt;&lt;/p&gt;&lt;p&gt;&lt;a href="https://joinmastodon.org/"&gt;Mastodon&lt;/a&gt; 4.5.0 is here, and with it come some interesting changes that, in my opinion, might encourage more people to consider it for self-hosting their Fediverse community.&lt;/p&gt;
+      <description>&lt;p&gt;&lt;img src="https://images.unsplash.com/photo-1611926653458-09294b3142bf?crop=entropy&amp;cs=tinysrgb&amp;fit=max&amp;fm=jpg&amp;ixid=MnwxMTc3M3wwfDF8c2VhcmNofDR8fHNvY2lhbCUyMG5ldHdvcmt8ZW58MHx8fHwxNjY5MTI0MzQ5&amp;ixlib=rb-4.0.3&amp;q=80&amp;w=2000" alt="Self-hosting your Mastodon media with SeaweedFS"&gt;&lt;/p&gt;&lt;p&gt;&lt;strong&gt;Update (December 2026):&lt;/strong&gt; I tested both configurations with Mastodon 5.0.1 and SeaweedFS 4.55 on FreeBSD 15.1 amd64.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://joinmastodon.org/"&gt;Mastodon&lt;/a&gt; 4.5.0 is here, and with it come some interesting changes that, in my opinion, might encourage more people to consider it for self-hosting their Fediverse community.&lt;/p&gt;
 &lt;p&gt;While it may not be as lightweight and simple as other solutions (like &lt;a href="https://codeberg.org/grunfink/snac2"&gt;snac&lt;/a&gt; or &lt;a href="https://gotosocial.org/"&gt;GoToSocial&lt;/a&gt; or many others), I believe it remains one of the best platforms for managing a medium-sized Fediverse community, thanks in part to the direct feedback that many admins have provided to the developers.&lt;/p&gt;
 &lt;p&gt;I have previously written about how to &lt;a href="https://it-notes.dragas.net/2022/11/23/installing-mastodon-on-a-freebsd-jail/"&gt;install Mastodon in a FreeBSD jail&lt;/a&gt; and how to &lt;a href="https://it-notes.dragas.net/2024/10/09/2024-modifying-limits-in-mastodon-4-3/"&gt;modify its character and poll limits&lt;/a&gt;.&lt;/p&gt;
 &lt;p&gt;One of the most critical initial decisions (which can be changed later, but with extra work) is where to store your media files. Mastodon downloads and re-processes all media it encounters from other instances for three main reasons:&lt;/p&gt;
@@ -2428,8 +2429,8 @@ system at three in the morning when something goes wrong.  &lt;/p&gt;
 &lt;p&gt;I will install SeaweedFS in a dedicated jail and use a dedicated subdomain. This ensures that the media server can be moved to another host at any time without reconfiguring everything or changing domains. SeaweedFS has its own FreeBSD package, installable via &lt;code&gt;pkg&lt;/code&gt;, or can be downloaded directly from the project's website.&lt;/p&gt;
 &lt;p&gt;In either case, I will describe a "test" setup - which can also be used in production without issues. However, I highly recommend diving deeper into the tool, as it is incredibly powerful and flexible and can solve many more problems than one might imagine.&lt;/p&gt;
 &lt;h3&gt;Setting up the SeaweedFS Jail&lt;/h3&gt;
-&lt;p&gt;First, let's create a dedicated jail with BastilleBSD:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create media 14.3-RELEASE 10.0.0.66 bastille0
+&lt;p&gt;First, let's create a dedicated jail with BastilleBSD. I'm using the FreeBSD 15.1 release already bootstrapped in the Mastodon installation guide:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create media 15.1-RELEASE 10.0.0.66 bastille0
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Now, let's enter the jail and install SeaweedFS (and tmux, which can be useful):&lt;/p&gt;
@@ -2443,25 +2444,30 @@ pkg install -y tmux seaweedfs
 chown -R seaweedfs /seaweedfs
 su -m seaweedfs
 cd /seaweedfs/
-/usr/local/bin/weed server -dir /seaweedfs/data -s3
+/usr/local/bin/weed server -dir /seaweedfs/data -ip=10.0.0.66 -s3 \
+  -s3.port.iceberg=0 -s3.port.lance=0
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;At this point, SeaweedFS will start and create everything it needs to function, including the S3 server.&lt;/p&gt;
+&lt;p&gt;At this point, SeaweedFS will start and create everything it needs to function, including the S3 server on port 8333. The last two flags turn off the Iceberg and Lance listeners in SeaweedFS 4.55. Neither is needed here. Keep this jail on the private network; the master, volume and filer ports are not part of the public setup.&lt;/p&gt;
 &lt;h3&gt;Configuring Buckets and Users&lt;/h3&gt;
 &lt;p&gt;Now, let's open the weed shell to create the necessary bucket and users:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code&gt;weed shell
+&lt;pre class="highlight"&gt;&lt;code&gt;weed shell -master=10.0.0.66:9333
 s3.bucket.create -name mastomedia
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Still in the weed shell, create a user for Mastodon and grant read permissions for unauthenticated users (which is necessary to serve media to the world):&lt;/p&gt;
+&lt;p&gt;Still in the weed shell, create a user for Mastodon with access to this bucket:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code&gt;s3.configure -access_key=mastomedia -secret_key=CHANGEME -buckets=mastomedia -user=mastodon -actions=Read,Write,List,Tagging,Admin -apply
-s3.configure -buckets=mastomedia -user=anonymous -actions=Read -apply
-s3.configure -buckets=mastomedia -actions=Read -apply
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;blockquote&gt;
 &lt;p&gt;&lt;strong&gt;Security Tip:&lt;/strong&gt; For the &lt;code&gt;-secret_key&lt;/code&gt;, avoid using a simple password. You can generate a strong, random key directly from your shell with a command like &lt;code&gt;openssl rand -base64 32&lt;/code&gt;.&lt;/p&gt;
 &lt;/blockquote&gt;
+&lt;p&gt;Don't grant anonymous &lt;code&gt;Read&lt;/code&gt; on the whole bucket. Mastodon sets the ACL on each object: media marked &lt;code&gt;public-read&lt;/code&gt; can be fetched anonymously, but an account archive marked &lt;code&gt;private&lt;/code&gt; must not be. With the old bucket-wide grant, both were readable in my SeaweedFS 4.55 test.&lt;/p&gt;
+&lt;p&gt;If you set the anonymous grant using the previous version of this post, remove it for this bucket in the weed shell:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code&gt;s3.configure -user=anonymous -buckets=mastomedia -actions=Read -delete -apply
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;Check a public image and a private test object separately, and check any cache in front of SeaweedFS. Removing a permission on the origin doesn't remove copies already cached.&lt;/p&gt;
 &lt;p&gt;Done. SeaweedFS is now ready to receive (and serve) media. The next step is to set up a reverse proxy to serve everything over HTTPS. My preferred approach is to configure the system as if it were external, even if the services are in adjacent jails. This might use slightly more resources, but the time and trouble it saves in the future are well worth it.&lt;/p&gt;
 &lt;h3&gt;Nginx Reverse Proxy Configuration&lt;/h3&gt;
 &lt;p&gt;The reverse proxy can be configured something like this:&lt;/p&gt;
@@ -2484,10 +2490,7 @@ server {
       proxy_set_header Connection &amp;quot;&amp;quot;;
       chunked_transfer_encoding off;
 
-      expires 1y;
-      add_header Cache-Control public;
-
-      add_header X-Cache-Status $upstream_cache_status;
+      proxy_cache off;
       add_header X-Content-Type-Options nosniff;
 
       proxy_pass http://10.0.0.66:8333;
@@ -2498,6 +2501,7 @@ server {
 }
 &lt;/code&gt;&lt;/pre&gt;
 
+&lt;p&gt;I don't put a proxy cache on this virtual host when it's also receiving signed S3 requests. The read-only variant below is where I'd add caching.&lt;/p&gt;
 &lt;h3&gt;Mastodon Configuration&lt;/h3&gt;
 &lt;p&gt;Now let's configure Mastodon. If you are running the setup wizard for the first time, here is a summary of the options:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code&gt;[...]
@@ -2511,7 +2515,7 @@ Do you want to access the uploaded files from your own domain? Yes
 Domain for uploaded files: media.mastodon.example.com
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;If Mastodon is already active, or once the setup is complete, the options in your .env.prod file should be modified to be consistent with what SeaweedFS expects:&lt;/p&gt;
+&lt;p&gt;If Mastodon is already active, or once the setup is complete, the options in your &lt;code&gt;.env.production&lt;/code&gt; file should be modified to be consistent with what SeaweedFS expects:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code&gt;S3_ENABLED=true
 S3_PROTOCOL=https
 S3_REGION=us-east-1
@@ -2520,6 +2524,7 @@ S3_HOSTNAME=media.mastodon.example.com
 S3_BUCKET=mastomedia
 AWS_ACCESS_KEY_ID=mastomedia
 AWS_SECRET_ACCESS_KEY=CHANGEME
+S3_PERMISSION=public-read
 S3_FORCE_SINGLE_REQUEST=true
 # remove the S3_ALIAS_HOST if it is set
 &lt;/code&gt;&lt;/pre&gt;
@@ -2530,6 +2535,49 @@ S3_FORCE_SINGLE_REQUEST=true
 
 &lt;p&gt;In this example, the reverse proxy is at 10.0.0.1. If you are not using a separate reverse proxy but are exposing Nginx directly from the jail (as described in my Mastodon installation article), use the IP of the Mastodon jail itself instead (e.g., 10.0.0.42).&lt;/p&gt;
 &lt;p&gt;With this setup, Mastodon will be able to upload media to the SeaweedFS server and generate the correct links for other instances, public visitors, and users of your own instance.&lt;/p&gt;
+&lt;h3&gt;Keeping S3 Writes Off the Public Proxy&lt;/h3&gt;
+&lt;p&gt;The setup above is fine if you want to use one hostname for everything. I ran into a case where DNS sent Mastodon's requests down a different route (over IPv6), and uploads through the caching proxy failed. The same uploads worked when I sent them straight to SeaweedFS. You can avoid that trip without changing a single public media URL.&lt;/p&gt;
+&lt;p&gt;In &lt;code&gt;/home/mastodon/live/.env.production&lt;/code&gt;, keep the public hostname and the bucket, but point the API at the private address:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code&gt;S3_ENDPOINT=http://10.0.0.66:8333
+S3_PROTOCOL=https
+S3_HOSTNAME=media.mastodon.example.com
+S3_BUCKET=mastomedia
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;Leave the credentials from the previous example in place. Don't set &lt;code&gt;S3_ALIAS_HOST&lt;/code&gt;: that would remove the bucket from the public URL. Here, &lt;a href="https://docs.joinmastodon.org/admin/optional/object-storage/#s3-compatible-object-storage-backends"&gt;&lt;code&gt;S3_ENDPOINT&lt;/code&gt;&lt;/a&gt; is where Mastodon sends signed S3 requests, including uploads and deletes. &lt;code&gt;S3_PROTOCOL&lt;/code&gt; and &lt;code&gt;S3_HOSTNAME&lt;/code&gt; still produce URLs like &lt;code&gt;https://media.mastodon.example.com/mastomedia/...&lt;/code&gt; for everyone else. Use HTTP for the S3 endpoint only on a trusted private network. If the traffic crosses hosts or a network you don't control, use an internal HTTPS endpoint with a certificate the Mastodon jail trusts. In either case, don't publish port 8333.&lt;/p&gt;
+&lt;p&gt;For this variant, the public proxy only needs to handle reads. If you also want it to cache the files, declare a cache in the &lt;code&gt;http&lt;/code&gt; block:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-nginx"&gt;proxy_cache_path /var/cache/nginx/mastomedia levels=1:2 keys_zone=mastomedia:10m inactive=1h max_size=1g;
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;Create that directory with the permissions needed by the Nginx worker. Then replace &lt;code&gt;location /&lt;/code&gt; in the media server block with:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-nginx"&gt;location ^~ /mastomedia/backups/ {
+    return 404;
+}
+
+location ^~ /mastomedia/ {
+    limit_except GET { deny all; }
+
+    proxy_set_header Authorization &amp;quot;&amp;quot;;
+    proxy_set_header Cookie &amp;quot;&amp;quot;;
+    proxy_pass http://10.0.0.66:8333;
+
+    proxy_cache mastomedia;
+    proxy_cache_valid 200 5m;
+    proxy_ignore_headers Cache-Control Expires;
+    proxy_hide_header Cache-Control;
+    proxy_hide_header Expires;
+    expires 5m;
+    add_header X-Cache-Status $upstream_cache_status;
+    add_header X-Content-Type-Options nosniff;
+}
+
+location / {
+    return 404;
+}
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;This example is for public media, not for signed downloads of users' account archives. Keep those out of the public cache. If you rely on account exports, check their download path separately before switching: Mastodon can generate a signed download URL using the S3 endpoint, which may now be private. Also test moderation separately if you rely on changing an existing object's ACL: uploads and deletes worked with the settings above, but SeaweedFS returned &lt;code&gt;403 AccessDenied&lt;/code&gt; when I tried changing the ACL of an existing object with these credentials.&lt;/p&gt;
+&lt;p&gt;Check &lt;code&gt;nginx -t&lt;/code&gt;, reload the proxy and restart Mastodon, including Sidekiq. Upload an image, get its URL from a browser or an API client, and open it without being logged in. When checking deletion, remove the attachment itself, or delete the post with its media rather than keeping it for a redraft. Check both paths. Once Mastodon has removed the object from SeaweedFS, a copy already in the proxy or browser cache can still be served until it expires. If the removal can't wait, purge the URL from any caches you control. A longer cache lifetime means it can take longer for a deletion to take effect publicly.&lt;/p&gt;
 &lt;p&gt;Have fun with SeaweedFS!&lt;/p&gt;</description>
       <guid isPermaLink="true">https://it-notes.dragas.net/2025/11/06/self-hosting-your-mastodon-media-with-seaweedfs/</guid>
       <pubDate>Thu, 06 Nov 2025 11:30:02 +0000</pubDate>
@@ -2936,8 +2984,7 @@ gpart add -t freebsd-zfs -a 1m da1
 
 # Initialize GELI encryption on the new partition (da1p1)
 # We use AES-XTS with 256-bit keys and a 4k sector size
-# The -b flag means &amp;quot;boot,&amp;quot; prompting for the passphrase at boot time
-geli init -b -l 256 -s 4096 da1p1
+geli init -l 256 -s 4096 da1p1
 # You will be prompted for a passphrase: choose a strong one and save it!
 
 # Attach the encrypted partition. A new device /dev/da1p1.eli will be created.
@@ -2984,12 +3031,13 @@ zfs mount zfspool/dataset
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille setup
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Once the automatic setup is complete, check the &lt;code&gt;/etc/pf.conf&lt;/code&gt; file - it will be automatically configured to only accept SSH connections. Ensure the network interface is set correctly. When you activate &lt;code&gt;pf&lt;/code&gt;, you will be kicked out of the server, but you can then reconnect.&lt;/p&gt;
+&lt;p&gt;If Bastille asks which ZFS pool to use, select the pool you intend for the jails. In this example I use &lt;code&gt;zroot&lt;/code&gt;, not &lt;code&gt;bckpool&lt;/code&gt;. Once the automatic setup is complete, check the &lt;code&gt;/etc/pf.conf&lt;/code&gt; file - it will be automatically configured to only accept SSH connections. Ensure the network interface is set correctly. If you are working over SSH, keep a console available and check the rules with &lt;code&gt;pfctl -nf /etc/pf.conf&lt;/code&gt; before activating &lt;code&gt;pf&lt;/code&gt;.&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service pf start
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Let's bootstrap a FreeBSD release for the jails - this will be useful later.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille bootstrap 14.3-RELEASE update
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille bootstrap 15.1-RELEASE
+bastille update 15.1-RELEASE
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Now, we create a local bridge. Jails and VMs can be attached to it, making them fully autonomous. Using VNET jails, for example, will allow the creation of VPNs or &lt;code&gt;tun&lt;/code&gt; interfaces inside them, simplifying potential future setups (and increasing security by using a dedicated network stack).&lt;/p&gt;
@@ -3015,9 +3063,9 @@ nat on $ext_if from 192.168.0.0/24 to any -&amp;gt; ($ext_if:0)
 &lt;p&gt;To ensure the new settings are correct, it's a good idea to test with a reboot.&lt;/p&gt;
 &lt;p&gt;Since I often configure &lt;a href="https://github.com/freebsd/vm-bhyve"&gt;vm-bhyve&lt;/a&gt; in my setups, I prefer to install it right away, creating the dataset that will contain the VMs and installation templates. Remember that &lt;code&gt;zroot&lt;/code&gt; is only valid if you installed the entire system on ZFS; otherwise, you'll need to change it to your own dataset:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Install required packages
-pkg install vm-bhyve grub2-bhyve bhyve-firmware
+pkg install vm-bhyve bhyve-firmware
 # Create a dataset to store VMs
-zfs create zroot/VMs
+zfs create -o mountpoint=/zroot/VMs zroot/VMs
 # Enable the vm service at boot
 sysrc vm_enable=&amp;quot;YES&amp;quot;
 # Set the directory for VMs, using the ZFS dataset
@@ -3056,7 +3104,7 @@ vm set console=tmux
 &lt;p&gt;I usually create a dataset for each server and instruct &lt;code&gt;zfs-autobackup&lt;/code&gt; to keep that server's backups in that dataset. The snapshots taken and transferred will all be from the same instant, so as not to create a time skew (some tools of this kind snapshot a dataset, then transfer it, which can result in minutes of difference between two different datasets from the same server).&lt;/p&gt;
 &lt;p&gt;I've described in detail how I perform this type of backup in a &lt;a href="https://it-notes.dragas.net/2022/05/30/how-we-are-migrating-many-of-our-servers-from-linux-to-freebsd-part-2/"&gt;previous post&lt;/a&gt;, so I suggest reading that post for reference.&lt;/p&gt;
 &lt;p&gt;Let's install zfs-autobackup on the FreeBSD server:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install py311-zfs-autobackup mbuffer
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install py312-zfs-autobackup mbuffer
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;h3&gt;Backups for other servers using BorgBackup&lt;/h3&gt;
@@ -3064,10 +3112,10 @@ vm set console=tmux
 &lt;p&gt;To ensure the highest possible security, I create a FreeBSD jail on the backup server for each server I need to back up. The advantage of this approach is the complete separation of all servers from each other. By using a regular user inside a jail, a compromised server that connects to its backup server would only be able to reach its own backups, as it would be confined to a user account and, even if it managed to escalate privileges, still be inside a jail.&lt;/p&gt;
 &lt;p&gt;Let's say, for example, we want to back up a server called "ServerA" (great imagination, I know). We create a dedicated jail on the backup server:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Create a new VNET jail named &amp;quot;servera&amp;quot; attached to our bridge
-bastille create -B servera 14.3-RELEASE 192.168.0.101/24 bridge0
+bastille create -B -g 192.168.0.1 servera 15.1-RELEASE 192.168.0.101/24 bridge0
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;BastilleBSD will automatically set the host's gateway for the jail. In our case, this is incorrect, so we need to modify it and set the jail's gateway to &lt;code&gt;192.168.0.1&lt;/code&gt; in the &lt;code&gt;/usr/local/bastille/jails/servera/root/etc/rc.conf&lt;/code&gt; file:&lt;/p&gt;
+&lt;p&gt;The &lt;code&gt;-g&lt;/code&gt; option sets the jail's gateway to the address of our bridge. If you're adapting an existing jail, check that its &lt;code&gt;/etc/rc.conf&lt;/code&gt; has the same gateway:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# ...
 defaultrouter=&amp;quot;192.168.0.1&amp;quot;
 # ...
@@ -3079,7 +3127,7 @@ bastille console servera
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Now, inside the jail, we install &lt;code&gt;borgbackup&lt;/code&gt;:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install py311-borgbackup
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install py312-borgbackup
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;BorgBackup doesn't run a daemon; it's launched by the remote server (which sends its data to the backup server), so it's important that the installed version is compatible with the one on the remote host.&lt;/p&gt;
@@ -3116,12 +3164,12 @@ Shell       : /bin/sh
 Locked      : no
 OK? (yes/no) [yes]: yes
 adduser: INFO: Successfully added (servera) to the user database.
-adduser: INFO: Password for (servera) is: JIkdq8Ex
+adduser: INFO: Password for (servera) is: &amp;lt;random&amp;gt;
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;The user is created and can receive SSH connections. After setting everything up, I suggest disabling password-based login in the jail's SSH configuration, using only public key authentication.&lt;/p&gt;
+&lt;p&gt;The user is created and can receive SSH connections. Install the client’s public key and test key-based login before disabling password-based login in the jail’s SSH configuration.&lt;/p&gt;
 &lt;p&gt;As mentioned, the biggest risk of a "push" backup is that a compromised client could access the backup server and delete or encrypt the backup history, rendering it useless.&lt;/p&gt;
-&lt;p&gt;To drastically mitigate this risk, we can configure SSH to force the client to operate in a special Borg mode called &lt;strong&gt;append-only&lt;/strong&gt;. In this mode, the SSH key used by the client will only have permission to create new archives, not to read or delete old ones. However, this approach could complicate some client-side operations (like &lt;code&gt;mount&lt;/code&gt;, &lt;code&gt;prune&lt;/code&gt;, etc.), forcing them to be done on the server. For this reason, I won't describe it in this setup, "limiting" myself to taking snapshots of the repositories. It can be a very good practice, so I recommend considering it.&lt;/p&gt;
+&lt;p&gt;To drastically mitigate this risk, we can configure SSH to force the client to operate in a special Borg mode called &lt;strong&gt;append-only&lt;/strong&gt;. In this mode, the repository can still be read. The point is to prevent permanent removal of its old data through that key, not to make the repository write-only. However, this approach could complicate some client-side operations (like &lt;code&gt;mount&lt;/code&gt;, &lt;code&gt;prune&lt;/code&gt;, etc.), forcing them to be done on the server. For this reason, I won't describe it in this setup, "limiting" myself to taking snapshots of the repositories. It can be a very good practice, so I recommend considering it.&lt;/p&gt;
 &lt;p&gt;Let's initialize the BorgBackup repository. In this example, for simplicity, I won't set up repository encryption. If the jails are on an encrypted dataset or GELI-encrypted disks, there will still be data encryption on the disks, but there will be no protection against someone who could physically access the server while the disks are mounted. As usual, security is like an onion: every layer helps. Personally, I suggest enabling and using it ALWAYS.&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Switch to the new user
 su -l servera
@@ -3129,6 +3177,7 @@ su -l servera
 borg init -e none servera
 &lt;/code&gt;&lt;/pre&gt;
 
+&lt;p&gt;The first time a client connects to this unencrypted repository, Borg may ask you to confirm that it is the one you meant to use. Check the host and the repository before accepting.&lt;/p&gt;
 &lt;p&gt;The jail is ready, but it's unreachable from the outside. There are two ways to make it accessible:&lt;/p&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;strong&gt;Install a VPN system inside the jail itself.&lt;/strong&gt; Using tools like Zerotier or Tailscale (which don't need to expose ports) will immediately create the conditions to connect to the jail, which will remain inaccessible from the outside. As the jail is a VNET jail, we're free to choose any of the supported VPN technologies.&lt;/li&gt;
@@ -3140,7 +3189,7 @@ borg init -e none servera
 rdr on $ext_if inet proto tcp from any to any port = 1122 -&amp;gt; 192.168.0.101 port 22
 # ...
 # Allow incoming traffic on port 1122
-pass in inet proto tcp from any to any port 1122 flags S/SA keep state
+pass in on $ext_if inet proto tcp from any to 192.168.0.101 port 22 flags S/SA keep state
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Reload the &lt;code&gt;pf&lt;/code&gt; configuration:&lt;/p&gt;
@@ -3152,17 +3201,18 @@ pass in inet proto tcp from any to any port 1122 flags S/SA keep state
 &lt;p&gt;It's important to remember that backing up a live filesystem (i.e., without a snapshot or dumps) has a very high probability of being impossible to restore completely. Databases hate this approach because files will change while being copied and tend to get corrupted. Of course, it depends on the nature of the data (a backup of a static website will have no issues, but a WordPress database probably will), but it's crucial to think about a technique to snapshot the filesystem before proceeding. For example, I have already written about how to create snapshots on FreeBSD with UFS in a previous article: &lt;a href="https://it-notes.dragas.net/2024/06/04/freebsd-tips-and-tricks-creating-snapshots-with-ufs/"&gt;FreeBSD tips and tricks: creating snapshots with UFS&lt;/a&gt;.&lt;/p&gt;
 &lt;p&gt;I will cover other operating systems in a future, dedicated post.&lt;/p&gt;
 &lt;h3&gt;Proxmox Backup Server in a Dedicated VM&lt;/h3&gt;
-&lt;p&gt;Starting with version 4.0 (which is still in beta at the time of this writing), Proxmox Backup Server (PBS) supports storing its data in an S3 bucket. This is excellent news as it decouples the server from the data. There are great open-source S3 implementations, like &lt;a href="https://min.io/"&gt;Minio&lt;/a&gt; or &lt;a href="https://github.com/seaweedfs/seaweedfs"&gt;SeaweedFS&lt;/a&gt;, which allow for clustering, replication, etc. In this "simple" case, we will install Proxmox Backup Server in a small VM, while for the data, we'll install Minio in a native FreeBSD jail. The advantage is undeniable: the VM will only serve as an "intermediary", but the data will rest directly on the FreeBSD host's dataset, natively. It will also be possible to specify other external endpoints, other repositories, etc.&lt;/p&gt;
-&lt;p&gt;As a philosophy, I tend not to use external providers unless for specific needs, so installing Minio in a jail is a perfect solution to manage this situation.&lt;/p&gt;
-&lt;p&gt;Let's install PBS by downloading the ISO from their website (https://enterprise.proxmox.com/iso/) - at this moment, the version that supports this setup is 4.0 Beta.&lt;/p&gt;
+&lt;p&gt;Proxmox Backup Server (PBS) first introduced S3 storage as a preview in 4.0. Since &lt;a href="https://pbs.proxmox.com/docs/storage.html#datastores-with-s3-backend"&gt;version 4.2&lt;/a&gt;, it is a supported backend. This is excellent news as it decouples the server from the data. There are great open-source S3 implementations, like &lt;a href="https://min.io/"&gt;Minio&lt;/a&gt; or &lt;a href="https://github.com/seaweedfs/seaweedfs"&gt;SeaweedFS&lt;/a&gt;, which allow for clustering, replication, etc. In this "simple" case, we will install Proxmox Backup Server in a small VM, while for the data, we'll install SeaweedFS in a native FreeBSD jail. I used Minio in the original version of this post. Its community repository has since been archived, so for a new installation I'm using SeaweedFS. The advantage is undeniable: the VM will only serve as an "intermediary", but the data will rest directly on the FreeBSD host's dataset, natively. It will also be possible to specify other external endpoints, other repositories, etc.&lt;/p&gt;
+&lt;p&gt;As a philosophy, I tend not to use external providers unless for specific needs, so installing SeaweedFS in a jail is a perfect solution to manage this situation.&lt;/p&gt;
+&lt;p&gt;Let's install PBS by downloading &lt;a href="https://www.proxmox.com/en/downloads/proxmox-backup-server/iso/proxmox-backup-server-4-2-iso-installer"&gt;the 4.2 ISO from Proxmox&lt;/a&gt;.&lt;/p&gt;
 &lt;p&gt;The directory to download to is the &lt;code&gt;vm-bhyve&lt;/code&gt; ISOs directory. It's not strictly necessary, but it's useful for not "losing" it somewhere. So, go to the directory and download it:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;cd /zroot/VMs/.iso
-fetch https://enterprise.proxmox.com/iso/proxmox-backup-server_4.0-BETA-1.iso
+fetch https://enterprise.proxmox.com/iso/proxmox-backup-server_4.2-1.iso
+sha256 proxmox-backup-server_4.2-1.iso
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Now let's create a VM with &lt;code&gt;vm-bhyve&lt;/code&gt;. We can start from the Debian template, but we'll make some modifications to optimize performance. In this example, I'm giving it 30 GB of disk space, 2 GB of RAM, and 2 cores.&lt;/p&gt;
-&lt;p&gt;If you want to store all backups inside the VM, you'll need to size the virtual disk correctly (or create and attach another one). In this case, I will focus on the "clean" VM that will store its data on a dedicated jail with Minio.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;vm create -t debian -s 30G -m 2G -c 2 pbs
+&lt;p&gt;Now let's create a VM with &lt;code&gt;vm-bhyve&lt;/code&gt;. We can start from the default template, but we'll make some modifications to optimize performance. In this example, I'm giving it 30 GB of disk space, 2 GB of RAM, and 2 cores for a test. For a real setup, consult &lt;a href="https://pbs.proxmox.com/docs/installation.html#recommended-server-system-requirements"&gt;the PBS requirements&lt;/a&gt; and size the cache separately.&lt;/p&gt;
+&lt;p&gt;If you want to store all backups inside the VM, you'll need to size the virtual disk correctly (or create and attach another one). In this case, I will focus on the "clean" VM that will store its data in a dedicated jail with SeaweedFS. PBS still needs a persistent local cache even with S3. For a few test files a small path on the VM disk is fine, but Proxmox recommends 64 to 128 GiB for normal use. I would put that cache on a separate disk or filesystem, not squeeze it onto the 30 GB system disk.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;vm create -t default -s 30G -m 2G -c 2 pbs
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Once the empty VM is created, let's modify its options:&lt;/p&gt;
@@ -3181,20 +3231,20 @@ disk0_name=&amp;quot;disk0.img&amp;quot;
 
 &lt;p&gt;Fortunately, the Proxmox team has provided for the installation of the Backup Server on devices without a graphical interface, so the boot menu will allow installation via serial console. Let's launch the installation and connect to the virtual serial console:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;cd /zroot/VMs/.iso
-vm install pbs proxmox-backup-server_4.0-BETA-1.iso
+vm install pbs proxmox-backup-server_4.2-1.iso
 vm console pbs
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Select the installation via &lt;strong&gt;Terminal UI (serial console)&lt;/strong&gt; and proceed normally as if it were a physical host, assigning an IPv4 address from the &lt;code&gt;192.168.0.x&lt;/code&gt; range (in this example, I'll use &lt;code&gt;192.168.0.3&lt;/code&gt;).&lt;/p&gt;
 &lt;p&gt;This way, the Proxmox Backup Server will run in a VM, with the ability to take snapshots before updates, etc., without any worries.&lt;/p&gt;
-&lt;p&gt;Once the installation is complete, PBS will reboot and listen on port 8007 of its IP. Again, as with the jails, we have two options: install a VPN system within the VM itself (thus exposing it automatically only on that VPN - generally a more secure operation) or expose port 8007 on the server's public IP.&lt;/p&gt;
+&lt;p&gt;Once the installation is complete, PBS will reboot and listen on port 8007 of its IP. Update PBS from your configured package repository before creating the datastore. Again, as with the jails, we have two options: install a VPN system within the VM itself (thus exposing it automatically only on that VPN - generally a more secure operation) or expose port 8007 on the server's public IP.&lt;/p&gt;
 &lt;p&gt;In the latter case, add the relevant lines to the &lt;code&gt;/etc/pf.conf&lt;/code&gt; file on the FreeBSD backup server:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# ...
 # Redirect incoming traffic on port 8007 to the PBS VM's web interface
 rdr on $ext_if inet proto tcp from any to any port = 8007 -&amp;gt; 192.168.0.3 port 8007
 # ...
 # Allow that traffic to pass
-pass in inet proto tcp from any to any port 8007 flags S/SA keep state
+pass in on $ext_if inet proto tcp from any to 192.168.0.3 port 8007 flags S/SA keep state
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Reload the &lt;code&gt;pf&lt;/code&gt; configuration:&lt;/p&gt;
@@ -3203,81 +3253,70 @@ pass in inet proto tcp from any to any port 8007 flags S/SA keep state
 
 &lt;p&gt;The PBS VM configuration is complete. If you chose to use the PBS's internal disk as a repository, no further operations are necessary (other than the normal repository creation, etc., within PBS).&lt;/p&gt;
 &lt;p&gt;In this case, however, we will use a different approach.&lt;/p&gt;
-&lt;h4&gt;Creating a Minio Jail as a Data Repository for PBS&lt;/h4&gt;
-&lt;p&gt;This approach, in my opinion, has a number of important advantages. The first is that Minio will run in a dedicated jail on the host, at full performance, and will store the data directly on the physical ZFS datapool, thus removing any other layer in between. This jail could potentially be moved to other hosts (by connecting PBS and the jail via VPN or public IP), made redundant thanks to all of Minio's features, etc. Another solution I am successfully testing (in other setups) is SeaweedFS.&lt;/p&gt;
-&lt;p&gt;Let's create a dedicated jail with Minio and put it on the bridge, so that PBS can access it on the LAN.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -B minio 14.3-RELEASE 192.168.0.11/24 bridge0
+&lt;h4&gt;Creating a SeaweedFS Jail as a Data Repository for PBS&lt;/h4&gt;
+&lt;p&gt;This approach, in my opinion, has a number of important advantages. The first is that SeaweedFS will run in a dedicated jail on the host, at full performance, and will store the data directly on the physical ZFS datapool, thus removing any other layer in between. This jail could potentially be moved to another host (by connecting PBS and the jail via VPN), or made redundant separately. In this example I'm running a single SeaweedFS server, not a cluster.&lt;/p&gt;
+&lt;p&gt;Let's create a dedicated jail with SeaweedFS and put it on the bridge, so that PBS can access it on the LAN. I will use a separate dataset inside &lt;code&gt;bckpool&lt;/code&gt; for both the volume data and the filer database. If you have to unlock and import that pool manually after a reboot, do that and check that the dataset is mounted before starting this jail.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -B -g 192.168.0.1 seaweedfs 15.1-RELEASE 192.168.0.11/24 bridge0
+zfs create -o mountpoint=/mnt/pbs-s3 bckpool/pbs-s3
+bastille cmd seaweedfs mkdir -p /var/db/seaweedfs
+bastille mount seaweedfs /mnt/pbs-s3 /var/db/seaweedfs nullfs rw 0 0
+bastille console seaweedfs
+pkg install -y seaweedfs
+chown seaweedfs:seaweedfs /var/db/seaweedfs
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;If not configured directly, BastilleBSD will use the host's gateway for the jail, which is incorrect in this case. So let's go modify it and restart the jail. Enter the jail with:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille console minio
+&lt;p&gt;PBS, even on the LAN, wants an encrypted connection. We can make a certificate for the jail's IP with OpenSSL. Since it's self-signed, take note of its SHA-256 fingerprint: we'll need it in PBS later.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;install -d -o root -g seaweedfs -m 0750 /usr/local/etc/seaweedfs
+cd /usr/local/etc/seaweedfs
+umask 077
+openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=192.168.0.11' \
+  -addext 'subjectAltName=IP:192.168.0.11' -keyout s3.key -out s3.crt
+openssl x509 -in s3.crt -noout -fingerprint -sha256
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;And modify the &lt;code&gt;/etc/rc.conf&lt;/code&gt; file to have the correct gateway (following the example addresses):&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# ...
-ifconfig_vnet0=&amp;quot; inet 192.168.0.11/24 &amp;quot;
-defaultrouter=&amp;quot;192.168.0.1&amp;quot;
-# ...
+&lt;p&gt;Create &lt;code&gt;/usr/local/etc/seaweedfs/s3.json&lt;/code&gt; with a dedicated identity for PBS. Replace both values with your own random keys. This identity can list, read, write and delete objects in the &lt;code&gt;pbs&lt;/code&gt; bucket, but it doesn't need to administer the rest of the server. Keep that in mind when planning snapshots and the independent copies mentioned above.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-json"&gt;{
+  &amp;quot;identities&amp;quot;: [
+    {
+      &amp;quot;name&amp;quot;: &amp;quot;pbs&amp;quot;,
+      &amp;quot;credentials&amp;quot;: [{&amp;quot;accessKey&amp;quot;:&amp;quot;REPLACE_ACCESS_KEY&amp;quot;,&amp;quot;secretKey&amp;quot;:&amp;quot;REPLACE_SECRET_KEY&amp;quot;}],
+      &amp;quot;actions&amp;quot;: [&amp;quot;Read:pbs&amp;quot;, &amp;quot;Write:pbs&amp;quot;, &amp;quot;List:pbs&amp;quot;, &amp;quot;Tagging:pbs&amp;quot;]
+    }
+  ]
+}
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Exit the jail and restart it:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille restart minio
+&lt;p&gt;At this point, enable and configure SeaweedFS in &lt;code&gt;/etc/rc.conf&lt;/code&gt; using &lt;code&gt;sysrc&lt;/code&gt;:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;chown root:seaweedfs s3.key s3.crt s3.json
+chmod 0640 s3.key s3.crt s3.json
+sysrc seaweedfs_enable=YES
+sysrc seaweedfs_options='server -dir=/var/db/seaweedfs -master.dir=/var/db/seaweedfs -volume.max=4 -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=192.168.0.11 -s3.port=9000 -s3.cert.file=/usr/local/etc/seaweedfs/s3.crt -s3.key.file=/usr/local/etc/seaweedfs/s3.key -s3.config=/usr/local/etc/seaweedfs/s3.json -s3.allowDeleteBucketNotEmpty=false -s3.autoCreateBucket=false -s3.port.iceberg=0 -s3.port.lance=0'
+service seaweedfs start
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Enter the jail and install Minio:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille console minio
-pkg install -y minio
+&lt;p&gt;If everything went correctly, SeaweedFS is now running. Its master, volume server and filer stay on loopback; PBS connects to the S3 endpoint on the private bridge. I don't forward any SeaweedFS ports to the Internet. Remember that PF skips &lt;code&gt;bridge0&lt;/code&gt; in this example. If there are jails or VMs you don't trust on the same bridge, isolate the PBS-to-SeaweedFS link or filter traffic within that network. If you regenerate the certificate, update its fingerprint in PBS.&lt;/p&gt;
+&lt;p&gt;It's now time to create the bucket. Do this from inside the jail with the local SeaweedFS shell:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Minio is already able to start, but PBS, even on the LAN, wants an encrypted connection. Fortunately, there's a handy tool that can generate the certificates for us:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Download the certgen tool
-fetch https://github.com/minio/certgen/releases/latest/download/certgen-freebsd-amd64
-
-# Make it executable and run it for our jail's IP
-chmod a+rx certgen-freebsd-amd64
-./certgen-freebsd-amd64  -host &amp;quot;192.168.0.11&amp;quot;
-
-# Create the necessary directories and set permissions
-mkdir -p /usr/local/etc/minio/certs
-cp private.key public.crt /usr/local/etc/minio/certs/
-chown -R minio:minio /usr/local/etc/minio/certs/
+&lt;p&gt;At the prompt, run &lt;code&gt;s3.bucket.create -name pbs&lt;/code&gt;, then &lt;code&gt;s3.bucket.list&lt;/code&gt; to check it. Once the bucket is created, you can configure PBS to use it. As before, I suggest using an SSH tunnel to reach the PBS web interface.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;ssh user@backupServerIP -L8007:192.168.0.3:8007
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Let's view the certificate's fingerprint. Since it's self-signed, we'll need it for PBS later. For security reasons, PBS will ask for the fingerprint of non-directly verifiable certificates. Run the following command and take note of the result:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;openssl x509 -in /usr/local/etc/minio/certs/public.crt -noout -fingerprint -sha256
+&lt;p&gt;This way, we'll create a tunnel between the FreeBSD backup server and our workstation, mapping &lt;code&gt;127.0.0.1:8007&lt;/code&gt; to &lt;code&gt;192.168.0.3:8007&lt;/code&gt; (the PBS web interface).&lt;/p&gt;
+&lt;p&gt;Connect to PBS via &lt;code&gt;https://127.0.0.1:8007&lt;/code&gt; and go to &lt;strong&gt;S3 Endpoints&lt;/strong&gt;. Set a name, use &lt;code&gt;192.168.0.11&lt;/code&gt; as the endpoint and &lt;code&gt;9000&lt;/code&gt; as the port, enter the access and secret keys, and the certificate fingerprint we generated earlier. &lt;strong&gt;Enable "Path Style"&lt;/strong&gt; for this endpoint.&lt;/p&gt;
+&lt;p&gt;Then go to &lt;strong&gt;Datastores&lt;/strong&gt; and add it, as you would for any other S3 datastore, by specifying the created bucket and a local directory where the system will keep its cache. I will call both the datastore and the bucket &lt;code&gt;pbs&lt;/code&gt; in this example. If everything was set up correctly, PBS will create its structure in the bucket, and from that moment on, you can use it.&lt;/p&gt;
+&lt;p&gt;I wouldn't stop at seeing a green backup job. Make a small backup, keep its checksum and (if you used client-side encryption) its key outside PBS, and shut down the first VM. Then set up a new PBS, register the same endpoint, and attach the same bucket and datastore name with an empty local cache. Here is the CLI command on the replacement PBS, with the endpoint registered as &lt;code&gt;seaweedfs&lt;/code&gt;:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;proxmox-backup-manager datastore create pbs /mnt/pbs-cache \
+  --backend type=s3,client=seaweedfs,bucket=pbs \
+  --reuse-datastore true --overwrite-in-use true
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;At this point, enable and configure Minio in &lt;code&gt;/etc/rc.conf&lt;/code&gt;. 
-&lt;strong&gt;WARNING&lt;/strong&gt;: The username and password (access key and secret) used in this example are insecure and for testing purposes only. It is strongly recommended to use different values:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Enable Minio service
-minio_enable=&amp;quot;YES&amp;quot;
-# Set the address for the Minio console
-minio_console_address=&amp;quot;:8751&amp;quot;
-# Set the root user and password as environment variables
-minio_env=&amp;quot;MINIO_ROOT_USER=testaccess MINIO_ROOT_PASSWORD=testsecret&amp;quot;
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Start Minio:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service minio start
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;If everything went correctly, Minio is now running (with its certificates) and ready to receive connections.&lt;/p&gt;
-&lt;p&gt;It's now time to create the bucket(s) that PBS will use. There are several ways to do this, but to test that everything is working and to configure PBS, I suggest connecting via an SSH tunnel.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Create an SSH tunnel from your local machine to the backup server
-# Port 8007 is forwarded to the PBS web UI
-# Port 8751 is forwarded to the Minio console
-ssh user@backupServerIP -L8007:192.168.0.3:8007 -L8751:192.168.0.11:8751
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;This way, we'll create a tunnel between the FreeBSD backup server and our workstation, mapping &lt;code&gt;127.0.0.1:8007&lt;/code&gt; to &lt;code&gt;192.168.0.3:8007&lt;/code&gt; (the PBS web interface) and &lt;code&gt;127.0.0.1:8751&lt;/code&gt; to &lt;code&gt;192.168.0.11:8751&lt;/code&gt; (the Minio console port).&lt;/p&gt;
-&lt;p&gt;Now, connect to &lt;code&gt;https://127.0.0.1:8751&lt;/code&gt;, enter the credentials specified in &lt;code&gt;/etc/rc.conf&lt;/code&gt;, and create a bucket.&lt;/p&gt;
-&lt;p&gt;Once the bucket is created, you can configure PBS to use it. Connect to PBS via &lt;code&gt;https://127.0.0.1:8007&lt;/code&gt; and go to &lt;strong&gt;S3 Endpoints&lt;/strong&gt;. Set a name, use &lt;code&gt;192.168.0.11&lt;/code&gt; as the IP and &lt;code&gt;9000&lt;/code&gt; as the port, enter the access and secret keys, and the certificate fingerprint we generated earlier. &lt;strong&gt;Enable "Path Style"&lt;/strong&gt; or it will not work.&lt;/p&gt;
-&lt;p&gt;Then go to &lt;strong&gt;Datastores&lt;/strong&gt; and add it, as you would for any other S3 datastore, by specifying the created bucket and a local directory where the system will keep its cache.&lt;/p&gt;
-&lt;p&gt;If everything was set up correctly, PBS will create its structure in the bucket, and from that moment on, you can use it. Always keep in mind that this is still a "technology preview", so there may be issues, but from my tests, it is sufficiently reliable.&lt;/p&gt;
+&lt;p&gt;Never use the overwrite option to share a datastore between two running PBS instances. Restore the backup from the replacement VM and compare the checksum. This is what tells you whether the VM is really replaceable. It doesn't make a second copy: if PBS and SeaweedFS run on the same host, you still need an independent backup elsewhere.&lt;/p&gt;
 &lt;h3&gt;Taking Local Snapshots of Backups&lt;/h3&gt;
 &lt;p&gt;One of the most common techniques used in ransomware attacks is to also delete or encrypt backups. They often use automated methods, relying on the fact that many (too many!) consider a "backup" to be a simple copy of files to a network share. However, it's not impossible that, in specific cases, they might compromise the machine and connect to the backup server. This is nearly impossible with a "pull" type backup (like the one managed by &lt;code&gt;zfs-autobackup&lt;/code&gt;) but is still possible with the "push" approach, which involves using BorgBackup or similar tools.&lt;/p&gt;
 &lt;p&gt;This happened to one of my clients once - in that case, the problem originated internally, from an employee who wanted to cover up his mistake, inadvertently creating a disaster - but that will be material for another post.&lt;/p&gt;
-&lt;p&gt;Fortunately, the client had a system that solved the problem: thanks to ZFS, we can have local snapshots on the backup server, which are invisible and inaccessible to the production server. Since we have already installed &lt;code&gt;zfs-autobackup&lt;/code&gt;, it's easy to use it for this purpose as well. I've already talked about this in a &lt;a href="https://it-notes.dragas.net/2024/08/21/automating-zfs-snapshots-for-peace-of-mind/"&gt;previous article&lt;/a&gt; and won't rewrite the steps here. Just consult that article, keeping in mind that in this case, it's not advisable to snapshot all the datasets on the backup server (the space would grow exponentially), but only those at risk. In the cases analyzed in this post, this applies only to the &lt;code&gt;push&lt;/code&gt; part, as PBS will also be accessible only from the Proxmox servers and not from the VMs they contain. If, in this case too, you don't trust those who manage the Proxmox servers, just set up snapshots for the Minio jail as well.&lt;/p&gt;
+&lt;p&gt;Fortunately, the client had a system that solved the problem: thanks to ZFS, we can have local snapshots on the backup server, which are invisible and inaccessible to the production server. Since we have already installed &lt;code&gt;zfs-autobackup&lt;/code&gt;, it's easy to use it for this purpose as well. I've already talked about this in a &lt;a href="https://it-notes.dragas.net/2024/08/21/automating-zfs-snapshots-for-peace-of-mind/"&gt;previous article&lt;/a&gt; and won't rewrite the steps here. Just consult that article, keeping in mind that in this case, it's not advisable to snapshot all the datasets on the backup server (the space would grow exponentially), but only those at risk. In the cases analyzed in this post, this applies only to the &lt;code&gt;push&lt;/code&gt; part, as PBS will also be accessible only from the Proxmox servers and not from the VMs they contain. If, in this case too, you don't trust those who manage the Proxmox servers, set up snapshots of the SeaweedFS dataset as well. Keep the filer database and its volume data together, and keep a copy of the jail configuration and keys separately.&lt;/p&gt;
 &lt;h3&gt;Conclusion&lt;/h3&gt;
 &lt;p&gt;This long post aims to analyze, in a general way, how I believe one can manage reasonably secure backups of their data. Obviously, there are many variables, additional precautions, possible optimizations, hardening, etc., that must be studied on a case-by-case basis. There are old rules, new rules, old and new philosophies. Recently, many people who have embraced the cloud have often stopped thinking about backups, only to realize it when something happens and the data has, indeed, vanished... into the clouds.&lt;/p&gt;
 &lt;p&gt;In this post, I have generically covered the setup of the backup server, and this demonstrates how FreeBSD, thanks to its features, can be considered an ideal platform for this type of task.&lt;/p&gt;
