@@ -5,7 +5,7 @@
     <link>https://it-notes.dragas.net</link>
     <description>Scattered IT Notes - by Stefano Marinelli</description>
     <language>en</language>
-    <lastBuildDate>Sat, 12 Dec 2026 07:31:17 +0000</lastBuildDate>
+    <lastBuildDate>Sat, 12 Dec 2026 23:52:28 +0000</lastBuildDate>
     <item>
       <title>The Links We Leave Behind</title>
       <link>https://it-notes.dragas.net/2026/12/08/the-links-we-leave-behind/</link>
@@ -1398,17 +1398,22 @@ And when the people running something still believe in it - truly believe in it,
 While I wash my hands of it when it comes to Microsoft systems (telling them they have to manage their desktops autonomously), I am often able to lend a hand with macOS. And one of the main requests they make is to manage the backups of their individual workstations.&lt;/p&gt;
 &lt;p&gt;macOS, thanks to its Unix base, offers good native tools. Time Machine is transparent and effective, allowing a certain freedom of management. APFS, Apple's current file system, supports snapshots, so the backup will be effectively made on a snapshot. It also supports multiple receiving devices, so you can even have a certain redundancy of the backup itself.&lt;/p&gt;
 &lt;p&gt;Having many FreeBSD servers, I am often asked to use their resources and storage. To build, in practice, a Time Machine inside one of the servers. And it is a simple and practical operation, quick and "painless". There are many guides, including the excellent one by &lt;a href="https://freebsdfoundation.org/our-work/journal/browser-based-edition/storage-and-filesystems/samba-based-time-machine-backups/"&gt;Benedict Reuschling&lt;/a&gt; from which I took inspiration for this one, and I will describe the steps I usually follow to set it all up in just a few minutes.&lt;/p&gt;
-&lt;p&gt;I usually use &lt;a href="https://bastillebsd.org"&gt;BastilleBSD&lt;/a&gt; to manage my jails, so the first step is to create a new jail dedicated to the purpose. Here you have to decide on the approach: I suggest using a VNET jail or an "inherit" jail - meaning one that attaches to the host's network stack. On one hand, the inherit approach is less secure but, as often happens, it depends on the complexity of the situation. If, for example, we are using a Raspberry PI dedicated to the purpose, there is no reason to complicate things with bridges, etc., but we can attach directly to the network card with a creation command like:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create tmjail 15.0-RELEASE inherit igb0
+&lt;p&gt;I usually use &lt;a href="https://bastillebsd.org"&gt;BastilleBSD&lt;/a&gt; to manage my jails, so the first step is to create a new jail dedicated to the purpose. If you're starting from a fresh FreeBSD 15.1 host, install Bastille and bootstrap the release first. On my ZFS hosts I also tell Bastille which pool to use for its own files. This is &lt;code&gt;zroot&lt;/code&gt; in the example, not the pool where the backups will go.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install -y bastille
+sysrc -f /usr/local/etc/bastille/bastille.conf bastille_zfs_enable=YES bastille_zfs_zpool=zroot
+bastille bootstrap 15.1-RELEASE
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;Where &lt;code&gt;igb0&lt;/code&gt; is the network interface we want to attach to.&lt;/p&gt;
-&lt;p&gt;In case we want to attach to the interface but in the form of a bridge, we should use this syntax:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -V tmjail 15.0-RELEASE 192.168.0.42/24 igb0
+&lt;p&gt;Here you have to decide on the approach: I suggest using a VNET jail or an "inherit" jail - meaning one that attaches to the host's network stack. On one hand, the inherit approach is less secure but, as often happens, it depends on the complexity of the situation. If, for example, we are using a Raspberry PI dedicated to the purpose, there is no reason to complicate things with bridges, etc., but we can use the host's network stack with a creation command like:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create tmjail 15.1-RELEASE inherit
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;In case we want to attach to the interface but in the form of a bridge, we should use this syntax (&lt;code&gt;igb0&lt;/code&gt; is the network interface in this example):&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -V tmjail 15.1-RELEASE 192.168.0.42/24 igb0
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Or, if our server already has a bridge (in this case it's &lt;code&gt;bridge0&lt;/code&gt;, but yours might be named differently):&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -B tmjail 15.0-RELEASE 192.168.0.42/24 bridge0
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -B tmjail 15.1-RELEASE 192.168.0.42/24 bridge0
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;At this point, you can choose: do we want to keep the backups inside the jail or in a separate dataset - which can even be on another pool? In some cases, this can be extremely useful: often I have jails running on fast disks (SSD or NVMe) but abundant storage on slower devices. In this example, therefore, I will create an external dataset for the backups (directly from the host) and mount it in the jail. You could also delegate the entire management of the dataset to the jail, which is a different approach.&lt;/p&gt;
@@ -1420,16 +1425,21 @@ While I wash my hands of it when it comes to Microsoft systems (telling them the
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;zfs create -o refquota=500g -o refreservation=500g bigpool/tmdata/stefano
 &lt;/code&gt;&lt;/pre&gt;
 
-&lt;p&gt;We can enter the jail and install what we need, remembering also to create the "mountpoint" for the dataset we just created:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille console tmjail 
+&lt;p&gt;We can enter the jail and install what we need, remembering also to create the "mountpoint" for the dataset we just created. Use Samba 4.24.10 or later in the 4.24 branch. If your package repository still offers an older build, don't put it into service until you have the &lt;a href="https://www.samba.org/samba/history/samba-4.24.10.html"&gt;security update&lt;/a&gt;.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille console tmjail
 
-pkg install -y samba419
+pkg install -y samba424
 mkdir /tmdata
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Exit the jail and instruct Bastille to mount the dataset inside the jail every time it is launched:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;exit
 bastille mount tmjail /bigpool/tmdata /tmdata nullfs rw 0 0
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;If you created a separate dataset for the user, mount that one too, after the parent. The first nullfs mount exposes the directory but doesn't cross the ZFS mount into the child dataset. Without the second mount, the backup can still work, but it will go into the parent dataset and won't be subject to the user's &lt;code&gt;refquota&lt;/code&gt;.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille cmd tmjail mkdir -p /tmdata/stefano
+bastille mount tmjail /bigpool/tmdata/stefano /tmdata/stefano nullfs rw 0 0
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Let's go back into the jail and start with the actual configuration. First, for each Time Machine user, we will create a system user. In my example, I will create the user "stefano", giving him &lt;code&gt;/var/empty&lt;/code&gt; as the home directory - this will give an error since we created a Bastille thin jail, but it's not a problem. It happens because in a thin jail some system paths are read-only or not manageable as they are on a full base system, but the user is only needed for ownership and Samba login.&lt;/p&gt;
@@ -1464,8 +1474,8 @@ Goodbye!
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Give the correct permissions to the user:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# If you've not created specific datasets for the users, you'd better create their home directories now
-mkdir /tmdata/stefano
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# If you've not created a separate dataset for the user, create the directory now.
+mkdir -p /tmdata/stefano
 chown -R stefano /tmdata/stefano/
 &lt;/code&gt;&lt;/pre&gt;
 
@@ -1501,8 +1511,15 @@ directory mask = 0700
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;The Time Machine is seen by macOS because it announces itself via mDNS on the network. This type of service is performed by Avahi, which we are now going to configure. Although not strictly necessary (we can always find the Time Machine by connecting directly to its IP and macOS will remember everything), seeing it announced will help other non-expert users and ourselves when we have to configure another Mac in the future.&lt;/p&gt;
-&lt;p&gt;Recent Samba releases won't need any specific avahi configuration, so we can skip this step.&lt;/p&gt;
-&lt;p&gt;We are now ready to enable everything.&lt;/p&gt;
+&lt;p&gt;The FreeBSD Samba package has mDNS support, so we don't need to write an Avahi service file. Samba registers the share when &lt;code&gt;fruit:time machine&lt;/code&gt; is enabled.&lt;/p&gt;
+&lt;p&gt;Before starting Samba, I mount &lt;code&gt;fdescfs&lt;/code&gt; from the host. Samba wants it under &lt;code&gt;/var/run/samba4/fd&lt;/code&gt;, and the jail doesn't need permission to mount filesystems itself.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;kldload -n fdescfs
+sysrc kld_list+=fdescfs
+bastille cmd tmjail mkdir -p /var/run/samba4/fd
+bastille mount tmjail fdesc /var/run/samba4/fd fdescfs rw,nodup 0 0
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;We are now ready to enable everything. Back in the jail:&lt;/p&gt;
 &lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service dbus enable
 service dbus start
 service avahi-daemon enable
@@ -1512,6 +1529,7 @@ service samba_server start
 &lt;/code&gt;&lt;/pre&gt;
 
 &lt;p&gt;Et voilà. If everything went according to plan, the Time Machine will announce itself on your network (if you have different networks, remember to configure the mDNS proxy on your router) and you will be able to log in (with the smb user you created) and start your first backup.&lt;/p&gt;
+&lt;p&gt;Before relying on it, I'd let the first backup finish and restore a small file from it.&lt;/p&gt;
 &lt;p&gt;I suggest encrypting the backups for maximum security and observing, from time to time, your Mac as it silently makes its backups to your trusted FreeBSD server.&lt;/p&gt;</description>
       <guid isPermaLink="true">https://it-notes.dragas.net/2026/01/28/time-machine-freebsd-jail/</guid>
       <pubDate>Wed, 28 Jan 2026 08:52:00 +0000</pubDate>
