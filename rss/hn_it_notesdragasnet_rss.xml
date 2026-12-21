@@ -5,7 +5,110 @@
     <link>https://it-notes.dragas.net</link>
     <description>Scattered IT Notes - by Stefano Marinelli</description>
     <language>en</language>
-    <lastBuildDate>Mon, 21 Dec 2026 04:48:03 +0000</lastBuildDate>
+    <lastBuildDate>Mon, 21 Dec 2026 12:47:54 +0000</lastBuildDate>
+    <item>
+      <title>The NetBSD Underneath: Xen, NVMM and ZFS</title>
+      <link>https://it-notes.dragas.net/2026/12/21/the-netbsd-underneath/</link>
+      <description>&lt;p&gt;&lt;img src="https://it-notes.dragas.net/featured/nersc-server-rack-2011.webp" alt="NERSC, October 2011. &amp;lt;a href=&amp;quot;https://www.flickr.com/photos/dcoetzee/6271158853/&amp;quot;&amp;gt;Photo by Chiara Coetzee&amp;lt;/a&amp;gt; (&amp;lt;a href=&amp;quot;https://creativecommons.org/publicdomain/zero/1.0/&amp;quot;&amp;gt;CC0&amp;lt;/a&amp;gt;)."&gt;&lt;/p&gt;&lt;p&gt;In February 2021 a client called me. They'd changed their firewall and needed me to change something on a server I'd left there in 2010. By then I'd retired the VPN hub I'd used to reach the machine and hadn't heard anything about it for years. Well, a firewall change was one way of finding out it was alive.&lt;/p&gt;
+&lt;p&gt;The file shares worked, over NFS as well as SMB. The same machine was still answering the office's DNS queries, and the office's mail went out through it. The last restart had been in 2012, after the earthquake in Emilia-Romagna. They had a generator, which had quite a bit to do with that number. And no, I didn't think to save the output of &lt;code&gt;uptime&lt;/code&gt;. I &lt;a href="https://it-notes.dragas.net/2023/08/27/that-old-netbsd-server-running-since-2010/"&gt;wrote about the server later&lt;/a&gt;, and I still wish I had.&lt;/p&gt;
+&lt;p&gt;I had used Xen on NetBSD in 2003, when I was working on &lt;a href="https://it-notes.dragas.net/2024/10/03/i-solve-problems-eurobsdcon/"&gt;my thesis on open-source virtualization&lt;/a&gt;. By 2010, when I had less than two days to get that client's machine ready, it was something I knew well enough to reach for. I put the services in separate Xen domains and gave each domain its own RAID on partitions across the two disks. It was an arrangement I could put together with the hardware I had and, more importantly, one I knew how to look after.&lt;/p&gt;
+&lt;p&gt;If I had a spare amd64 machine in front of me today, I'd start with a normal NetBSD installation. For a VM or two, the first thing I'd try is the accelerator that's already there.&lt;/p&gt;
+&lt;h2&gt;When I want to keep running NetBSD&lt;/h2&gt;
+&lt;p&gt;With NVMM I keep the normal NetBSD kernel and run QEMU as a process. I can make room for a VM in the middle of the afternoon without giving the whole machine a new job or arranging a reboot. &lt;code&gt;nvmmctl list&lt;/code&gt; will tell me that QEMU is using the accelerator. It won't remember how I started the guest six months ago. If I expect to use it again after a reboot, I keep the command somewhere I can find it, including whatever I did to give it a network. When it's time to copy the disk, I still need to go and shut the guest down myself if I want a clean copy.&lt;/p&gt;
+&lt;p&gt;On NetBSD 11.1/amd64, with AMD-V or VT-x enabled on the machine, I'd start by checking the accelerator itself. QEMU is a separate package, &lt;code&gt;emulators/qemu&lt;/code&gt; in pkgsrc.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;modload nvmm
+nvmmctl identify
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;If it lists the kernel API version and the limits instead of an error, QEMU can use it. This is more or less how I'd boot an installer onto a raw disk, with the serial console in my terminal and QEMU's user-mode networking, which is enough to fetch packages:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;qemu-img create -f raw alpine.img 4G
+qemu-system-x86_64 -accel nvmm -m 1024 -smp 2 \
+    -drive file=alpine.img,format=raw,if=virtio \
+    -cdrom alpine-virt-3.25.1-x86_64.iso -boot d \
+    -nic user,model=virtio-net-pci \
+    -nographic
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;QEMU prints &lt;code&gt;NetBSD Virtual Machine Monitor accelerator is operational&lt;/code&gt; when it starts, and from another terminal &lt;code&gt;nvmmctl list&lt;/code&gt; shows the guest. If it has to be reachable from the LAN, I'd use a tap interface and a bridge instead; the &lt;a href="https://www.netbsd.org/docs/guide/en/chap-virt.html"&gt;NetBSD Guide&lt;/a&gt; has an example.&lt;/p&gt;
+&lt;p&gt;I run a few setups like this in production, and they've been as steady as I've come to expect from NetBSD. Over the years I wrote a few scripts and wrappers and adapted my own JailIT! to manage VMs this way. I ended up with something like Proxmox or Sylve, except I can run it on Alpine Linux, Debian and its derivatives, or any of the BSDs, and still use the same commands and the same web interface. NetBSD makes a good virtualization host, and having ZFS there is part of the reason I'd choose it.&lt;/p&gt;
+&lt;h2&gt;And if I still wanted to use Xen?&lt;/h2&gt;
+&lt;p&gt;I wanted to know whether I could still set up a machine the way I did in 2010. &lt;a href="https://xenproject.org/resources/downloads/"&gt;Xen is still maintained&lt;/a&gt;, and I can still run it with NetBSD as dom0. That's something I've come to expect from NetBSD. It follows one simple idea: evolution, not revolution.&lt;/p&gt;
+&lt;p&gt;I start with a working amd64 NetBSD installation and the matching pair of Xen packages. Xen boots first; NetBSD is then the privileged domain, or dom0. It's where I keep the guest configurations and where I go to look at their disks. I tested with NetBSD 11.1 and the &lt;code&gt;xenkernel420&lt;/code&gt; / &lt;code&gt;xentools420&lt;/code&gt; pair from pkgsrc, which gave me Xen 4.20.5.&lt;/p&gt;
+&lt;p&gt;The &lt;a href="https://wiki.netbsd.org/ports/xen/howto/"&gt;NetBSD Xen HOWTO&lt;/a&gt; goes into more boot and console combinations than I could reasonably test. On a NetBSD machine with a supported disk controller, the release kernel to start with for a PV dom0 is &lt;code&gt;netbsd-XEN3_DOM0.gz&lt;/code&gt; from the matching amd64 release. I copied the hypervisor from &lt;code&gt;/usr/pkg/xen420-kernel/&lt;/code&gt; to &lt;code&gt;/xen.gz&lt;/code&gt;, put the package's example &lt;code&gt;xencommons&lt;/code&gt; script in &lt;code&gt;/etc/rc.d/&lt;/code&gt; and added &lt;code&gt;xencommons=YES&lt;/code&gt; to &lt;code&gt;/etc/rc.conf&lt;/code&gt;, so that Xen's management services start in dom0. They won't start if you go back to GENERIC to work on the machine, which is fine, as long as you remember why &lt;code&gt;xl&lt;/code&gt; has stopped working.&lt;/p&gt;
+&lt;p&gt;I added a separate menu item to &lt;code&gt;/boot.cfg&lt;/code&gt;. My FFS root was on &lt;code&gt;dk0&lt;/code&gt;, and the console was on the first serial port at 115200. Use the root device and console you actually use on your machine, and leave the working entry for GENERIC in the menu.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-text"&gt;menu=Xen:load /netbsd-XEN3_DOM0.gz rndseed=/var/db/entropy-file bootdev=dk0;multiboot /xen.gz dom0_mem=2048M console=com1 com1=115200,8n1
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;After booting I checked &lt;code&gt;xl info&lt;/code&gt; and &lt;code&gt;xl list&lt;/code&gt;. The latter showed Domain-0 with 2 GiB. To see whether it could actually run anything, I used NetBSD's amd64 &lt;code&gt;netbsd-INSTALL_XEN3_DOMU.gz&lt;/code&gt; installer kernel. I made a disposable 1 GiB disk image and left networking out for this first boot. The installer will get you to its menu in this setup; you'll need installation media or a network source to go further.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;cd /root/itnotes-xen
+dd if=/dev/zero of=guest.img bs=1m count=0 seek=1024
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;I kept the installer kernel and this configuration in the same directory:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-text"&gt;name = &amp;quot;itnotes-pv&amp;quot;
+type = &amp;quot;pv&amp;quot;
+kernel = &amp;quot;/root/itnotes-xen/netbsd-INSTALL_XEN3_DOMU.gz&amp;quot;
+memory = 512
+vcpus = 1
+disk = [ 'file:/root/itnotes-xen/guest.img,xvda,w' ]
+vif = []
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;xl create /root/itnotes-xen/guest.cfg
+xl list
+xl console itnotes-pv
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;The NetBSD 11.1 installer came up and showed me &lt;code&gt;xbd0&lt;/code&gt;. I stopped there rather than installing NetBSD on that disk. I was interested in how much I'd have to change to replace the disk with a ZFS volume, which I'll get to in a moment. One thing I still like about Xen is being able to open a guest's configuration and see what it has been running on, even if I haven't been near that particular guest in a year. On the other hand, when I update the machine I have Xen to think about as well as NetBSD. I'd rather find out whether the new dom0 kernel can see the disks while I'm still near the machine.&lt;/p&gt;
+&lt;h2&gt;Giving the VM a ZFS disk&lt;/h2&gt;
+&lt;p&gt;The 2010 machine had several partitions and a RAID for each domain. Today I'd want to be able to take a copy of one guest's disk without inventing a new partition layout every time I added a guest.&lt;/p&gt;
+&lt;p&gt;In 2011 I &lt;a href="https://mail-index.netbsd.org/netbsd-users/2011/06/03/msg008360.html"&gt;asked the NetBSD mailing list about HAMMER&lt;/a&gt;. I wanted checksums on my backup machine, and ZFS didn't seem like a particularly good bet to me. OpenSolaris was on its way out and I wasn't sure who would keep ZFS going. Fifteen years later, I'm still waiting for that prediction to come true. In the meantime, ZFS has become the thing I rely on most when I have to get somebody's data back.&lt;/p&gt;
+&lt;p&gt;I use newer ZFS implementations elsewhere, on FreeBSD and Linux as well as illumos, so I wouldn't take it for granted that a stream from one of those machines could be received by NetBSD. I'd check the pool features before counting on it. Here I wanted to take a snapshot of the disk the VM was using and send it to a second pool. Then I wanted to see what the guest could actually read from that copy.&lt;/p&gt;
+&lt;p&gt;Leave the NetBSD system disk alone. The following commands use two &lt;strong&gt;empty&lt;/strong&gt; disks, &lt;code&gt;ld1&lt;/code&gt; and &lt;code&gt;ld2&lt;/code&gt;. Check the device names before running &lt;code&gt;zpool create&lt;/code&gt;. The two pools make the source and destination easy to see; two disks in one machine are not where I'd leave the only backup.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;modload zfs
+zpool create -m /labvms labvms /dev/ld1d
+zpool create -m /labbackup labbackup /dev/ld2d
+zfs create -V 1G labvms/guest0
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;QEMU doesn't need a volume. The raw image can live on a dataset, and &lt;code&gt;-drive file=&lt;/code&gt; points there instead:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;zfs create labvms/guests
+qemu-img create -f raw /labvms/guests/alpine.img 4G
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;Snapshots and replication work the same way for a dataset, including the part about stopping the guest first. The restore is different: from a dataset I get the image file back, while with a volume I attach a block device to the guest.&lt;/p&gt;
+&lt;p&gt;For the Xen PV guest I used the volume directly. In the Xen configuration above, change the name to &lt;code&gt;itnotes-zfs&lt;/code&gt; and replace the &lt;code&gt;disk&lt;/code&gt; line:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-text"&gt;disk = [ 'format=raw,vdev=xvda,access=rw,target=/dev/zvol/dsk/labvms/guest0' ]
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;That's the block device under &lt;code&gt;dsk&lt;/code&gt;, not the raw device under &lt;code&gt;rdsk&lt;/code&gt;. Inside the NetBSD guest it appeared as &lt;code&gt;xbd0&lt;/code&gt;. I used a small FFS filesystem on it and wrote a file from the guest. The contents were unremarkable: &lt;code&gt;written-by-xen&lt;/code&gt;. The thing I cared about was whether I'd find those words on a completely different volume.&lt;/p&gt;
+&lt;p&gt;I stopped the guest and sent the first snapshot. I spooled the stream to a file so I could see which copy I was receiving. When I'm keeping a backup for hosting, I'd put the receiving pool on another machine.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;xl shutdown -w itnotes-zfs
+zfs snapshot labvms/guest0@first
+zfs send labvms/guest0@first &amp;gt; first.zfs
+zfs receive labbackup/guest0 &amp;lt; first.zfs
+
+mkdir -p /mnt/restore
+mount -r -t ffs /dev/zvol/dsk/labbackup/guest0 /mnt/restore
+grep -x 'written-by-xen' /mnt/restore/guest.txt
+umount /mnt/restore
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;For the incremental test I mounted the original volume in dom0, with the guest still stopped, wrote &lt;code&gt;second version&lt;/code&gt; to a second file and unmounted it again. The receiving pool still had &lt;code&gt;@first&lt;/code&gt;, the common snapshot the next stream needed.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;zfs snapshot labvms/guest0@second
+zfs send -i labvms/guest0@first labvms/guest0@second &amp;gt; next.zfs
+zfs receive labbackup/guest0 &amp;lt; next.zfs
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;Then I gave a second, network-disconnected Xen guest the receiving volume instead of the original. I made the device read-only for the check:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-text"&gt;disk = [ 'format=raw,vdev=xvda,access=ro,target=/dev/zvol/dsk/labbackup/guest0' ]
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;The second guest got to the installer with the kernel supplied by dom0. I dropped to a shell there and mounted the replica read-only. The second file said &lt;code&gt;second version&lt;/code&gt;. The first one still said &lt;code&gt;written-by-xen&lt;/code&gt;, exactly as I'd left it from the first guest. I didn't have to touch the original volume to read either of them. Of course, the installer didn't boot from the restored disk, and I'd still want to try that with a disk that actually had a system on it.&lt;/p&gt;
+&lt;p&gt;I stopped the original VM for this example. If I take a snapshot of a running VM, I generally expect the guest to see the equivalent of a power cut on restore. If it's running a database, I work out how to get a consistent copy before I need it. That old NetBSD server had a generator. If someone had taken the machine away altogether, the generator wouldn't have brought back a single file.&lt;/p&gt;</description>
+      <guid isPermaLink="true">https://it-notes.dragas.net/2026/12/21/the-netbsd-underneath/</guid>
+      <pubDate>Mon, 21 Dec 2026 09:35:00 +0100</pubDate>
+    </item>
     <item>
       <title>I Already Had OpenSSH</title>
       <link>https://it-notes.dragas.net/2026/12/14/i-already-had-openssh/</link>
@@ -3101,376 +3204,6 @@ A clear pattern emerged on both testbeds: the Ubuntu userland consistently deliv
 &lt;p&gt;I will document the entire process, just &lt;a href="https://it-notes.dragas.net/2022/11/23/installing-mastodon-on-a-freebsd-jail/"&gt;as I did with Mastodon on FreeBSD&lt;/a&gt;, as it is a bit more intricate. Because in my dreams, I see Fediverse statistics showing instances spread fairly evenly across the major open-source operating systems. Because relying on a single OS, even if it's open-source, and ceasing to support the others is also a single point of failure.&lt;/p&gt;</description>
       <guid isPermaLink="true">https://it-notes.dragas.net/2025/08/18/introducing-the-illumos-cafe/</guid>
       <pubDate>Mon, 18 Aug 2025 09:04:00 +0200</pubDate>
-    </item>
-    <item>
-      <title>Make Your Own Backup System - Part 2: Forging the FreeBSD Backup Stronghold</title>
-      <link>https://it-notes.dragas.net/2025/07/29/make-your-own-backup-system-part-2-forging-the-freebsd-backup-stronghold/</link>
-      <description>&lt;p&gt;&lt;img src="https://it-notes.dragas.net/featured/hard_disk.webp" alt="A hard disk - ready to host our backups"&gt;&lt;/p&gt;&lt;p&gt;With the &lt;a href="https://it-notes.dragas.net/2025/07/18/make-your-own-backup-system-part-1-strategy-before-scripts/"&gt;primary backup strategies and methodologies introduced&lt;/a&gt;, we've reached the point where we can get specific: the Backup Server configuration.&lt;/p&gt;
-&lt;p&gt;When choosing the type of backup server to use, I tend to favor specific setups: either I trust a professional backup service provider (like Colin Percival's &lt;a href="https://www.tarsnap.com/"&gt;Tarsnap&lt;/a&gt;), or I want full control over the disks where the backups will be hosted. In both cases, for the past twenty years, my operating system of choice for backup servers has been FreeBSD. With a few rare exceptions for clients with special requests, it covers all my needs. When I require Linux-based solutions, such as the &lt;a href="https://www.proxmox.com/en/products/proxmox-backup-server/overview"&gt;Proxmox Backup Server&lt;/a&gt;, I create a VM and manage it within.&lt;/p&gt;
-&lt;p&gt;I typically use both IPv4 and IPv6. For IPv4, I "play" with NAT and port forwarding. For IPv6, I tend to assign a public IPv6 address to each jail or VM, which is then filtered by the physical server's firewall. Unfortunately, every provider, server, and setup has a different approach to IPv6, making it impossible to cover them all in this article. When a provider allows for routed setups, I use this approach: &lt;a href="https://it-notes.dragas.net/2023/09/23/make-your-own-vpn-freebsd-wireguard-ipv6-and-ad-blocking-included/"&gt;Make your own VPN: FreeBSD, WireGuard, IPv6, and ad-blocking included&lt;/a&gt; - assigning a /72 to the bridge for the jails and VMs.&lt;/p&gt;
-&lt;p&gt;In my opinion, FreeBSD is a perfect all-rounder for backups, thanks to its ability to completely partition services. You can separate backup services (or specific servers/clients) into different jails or even VMs. Furthermore, using ZFS greatly enhances both flexibility and the range of tools you can use.&lt;/p&gt;
-&lt;p&gt;The main distinction is usually between local backup servers (physically accessible, though not always attended, and in locations deemed secure) and remote ones, such as leased external servers. I personally use a combination of both. If the services I need to back up are external, in a datacenter, and need to be quickly restorable, I prefer to always have a copy on another server in a different datacenter with good outbound connectivity. This guarantees good bandwidth for restores, which isn't always available from a local connection to the outside world. However, an internal, nearby, and accessible backup server (even a Raspberry Pi or a mini PC) ensures physical access to the data. Whenever possible, I maintain both an external and an internal copy - and they are autonomous, meaning the internal copy is &lt;em&gt;not&lt;/em&gt; a replica of the external one, but an additional, independent backup. This ensures that if a problem occurs with the external backup, it won't automatically propagate to the internal one. In any case, the backup must always be in a different datacenter from the one containing the production data. When &lt;a href="https://www.reuters.com/article/idUSKBN2B20NT/"&gt;the fire at the OVH datacenter in Strasbourg&lt;/a&gt; caused the entire complex to shut down, many people found themselves in trouble because their backups were in the same, now unreachable, location. I had a copy with another provider, in a different datacenter and country, as well as a local copy.&lt;/p&gt;
-&lt;p&gt;Despite it being "just" a backup server, I almost always use some form of disk redundancy. If I have two disks, I set up a mirror. With three or more, I use RaidZ1 or RaidZ2. This is because, in my view, backups are nearly as important as production data. The inability to recover data from a backup means it's lost forever. And it happens often, very often, that someone contacts me to recover a file (or a database, etc.) days or weeks after its accidental loss or deletion. Usually, pulling out a file from a two-month-old backup generates a mix of disbelief, admiration, but above all, a sense of security in the person requesting it. And that is what our work should instill in the people we collaborate with.&lt;/p&gt;
-&lt;p&gt;The backup server should be hardened. If possible, it should be protected and unreachable from the outside. My best backup servers are those accessible only via VPN, capable of pulling the data on their own. If they are on a LAN, it's even better if they are completely disconnected from the Internet.&lt;/p&gt;
-&lt;p&gt;For this very reason, &lt;strong&gt;backups must always be encrypted&lt;/strong&gt;. Having a backup means having full access to the data, and the backup server is the prime target for being breached or stolen if the goal is to get your hands on that data. I've seen healthcare facilities' backup servers being targeted (in a rather trivial way, to be honest) by journalists looking for health details of important figures. It is therefore critical that the backup server be as secure as possible.&lt;/p&gt;
-&lt;p&gt;Based on the type of access, I use two types of encryption:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;If the server is local&lt;/strong&gt; (especially if the ZFS pool is on external disks), I usually install FreeBSD on UFS in read-only mode, as &lt;a href="https://it-notes.dragas.net/2024/05/31/freebsd-tips-and-tricks-native-ro-rootfs/"&gt;I've described in a previous article&lt;/a&gt;, and encrypt the backup disks with &lt;a href="https://man.freebsd.org/cgi/man.cgi?geli(8)"&gt;GELI&lt;/a&gt;. This ensures that in the event of a "dirty" shutdown (more likely in unattended environments), I can reconnect to the host and then reactivate the ZFS pool. This approach makes it nearly impossible to retrieve even the pool's metadata if the disks are stolen, as GELI performs a full-device encryption. For example, an employee of a company I work with stole one of the secondary backup disks (which was located at a different, unmonitored company site) to steal information. He got nothing but a criminal complaint. With this approach, it's also not necessary to further encrypt the datasets, which avoids some issues (which I'll discuss later, in a future post).&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;If the server is remote&lt;/strong&gt;, in a datacenter, I usually use ZFS native encryption, encrypting the main backup dataset (and &lt;a href="https://bastillebsd.org/"&gt;BastilleBSD&lt;/a&gt;'s, if applicable). Consequently, all child datasets containing backups will also be encrypted. In this case as well, a password will be required after a reboot to unlock those datasets, ensuring that the data cannot be extracted if control of the disks is lost.&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;Here is an example of how to use GELI to encrypt an entire partition and then create a ZFS pool on it (in the example, the disk is &lt;code&gt;da1&lt;/code&gt; - do not follow these commands blindly, or you will erase all content on the &lt;code&gt;da1&lt;/code&gt; device!):&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# WARNING: This destroys the existing partition table on disk da1
-gpart destroy -F da1
-
-# Create a new GPT partition table
-gpart create -s gpt da1
-
-# Add a freebsd-zfs partition that spans the entire disk
-# The -a 1m flag ensures proper alignment
-gpart add -t freebsd-zfs -a 1m da1
-
-# Initialize GELI encryption on the new partition (da1p1)
-# We use AES-XTS with 256-bit keys and a 4k sector size
-geli init -l 256 -s 4096 da1p1
-# You will be prompted for a passphrase: choose a strong one and save it!
-
-# Attach the encrypted partition. A new device /dev/da1p1.eli will be created.
-# You will be prompted for the passphrase you just set
-geli attach da1p1
-
-# (Optional) Check the status of the encrypted device
-geli status da1p1
-
-# Create the ZFS pool &amp;quot;bckpool&amp;quot; on the encrypted device
-# We enable zstd compression (an excellent compromise) and disable atime
-zpool create -O compression=zstd -O atime=off bckpool da1p1.eli
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;In this setup, the reference pool for everything related to backups will be &lt;code&gt;bckpool&lt;/code&gt; - and you'll need to keep this in mind for the next steps. Additionally, after every server reboot, you'll need to "unlock" the disk and import the pool:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Enter the passphrase when prompted
-geli attach da1p1
-
-# Import the ZFS pool, which is now visible
-zpool import bckpool
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;With this method, it's not necessary to encrypt the ZFS datasets, as the underlying disk (or, more precisely, the partition containing the ZFS pool) is already encrypted.&lt;/p&gt;
-&lt;p&gt;If, instead, you choose to encrypt the ZFS dataset (for example, if you install FreeBSD on the same disks that will hold the data and don't want to use a multi-partition approach), you should create a base encrypted dataset. Inside it, you can create the various backup datasets, VMs, and the BastilleBSD mountpoint. Due to property inheritance, they will all be encrypted as well.&lt;/p&gt;
-&lt;p&gt;To create an encrypted dataset, a command like this will suffice:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Creates a new dataset with encryption enabled.
-# keylocation=prompt will ask for a passphrase every time it's mounted.
-# keyformat=passphrase specifies the key type.
-zfs create -o encryption=on -o keylocation=prompt -o keyformat=passphrase zfspool/dataset
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;In this case, after every reboot, you will need to load the key and mount the dataset:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;zfs load-key zfspool/dataset
-zfs mount zfspool/dataset
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Keep in mind the setup you choose, as many of the subsequent choices and commands will depend on it.&lt;/p&gt;
-&lt;h2&gt;Base System Setup&lt;/h2&gt;
-&lt;p&gt;I'll install BastilleBSD - a useful tool for separating services into jails. It will be helpful for isolating our backup services:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install -y bastille
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;If you used ZFS for the root filesystem, you can proceed directly with the setup. Otherwise (i.e., ZFS on other disks), you'll need to edit the &lt;code&gt;/usr/local/etc/bastille/bastille.conf&lt;/code&gt; file and specify the correct dataset on which to install the jails. Then run:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille setup
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;If Bastille asks which ZFS pool to use, select the pool you intend for the jails. In this example I use &lt;code&gt;zroot&lt;/code&gt;, not &lt;code&gt;bckpool&lt;/code&gt;. Once the automatic setup is complete, check the &lt;code&gt;/etc/pf.conf&lt;/code&gt; file - it will be automatically configured to only accept SSH connections. Ensure the network interface is set correctly. If you are working over SSH, keep a console available and check the rules with &lt;code&gt;pfctl -nf /etc/pf.conf&lt;/code&gt; before activating &lt;code&gt;pf&lt;/code&gt;.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service pf start
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Let's bootstrap a FreeBSD release for the jails - this will be useful later.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille bootstrap 15.1-RELEASE
-bastille update 15.1-RELEASE
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Now, we create a local bridge. Jails and VMs can be attached to it, making them fully autonomous. Using VNET jails, for example, will allow the creation of VPNs or &lt;code&gt;tun&lt;/code&gt; interfaces inside them, simplifying potential future setups (and increasing security by using a dedicated network stack).&lt;/p&gt;
-&lt;p&gt;Modify the &lt;code&gt;/etc/rc.conf&lt;/code&gt; file and add:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Add lo1 and bridge0 to the list of cloned interfaces
-cloned_interfaces=&amp;quot;lo1 bridge0&amp;quot;
-# Assign an IP address and netmask to the bridge
-ifconfig_bridge0=&amp;quot;inet 192.168.0.1 netmask 255.255.255.0&amp;quot;
-# Enable gateway functionality for routing
-gateway_enable=&amp;quot;yes&amp;quot;
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Let's also modify &lt;code&gt;/etc/pf.conf&lt;/code&gt; to allow the &lt;code&gt;192.168.0.0/24&lt;/code&gt; subnet to access the Internet via NAT. We will skip packet filtering on &lt;code&gt;bridge0&lt;/code&gt; and enable NAT. This isn't the most secure setup, but it's sufficient to get started:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;#...
-# Skip PF processing on the internal bridge interface
-set skip on bridge0
-#...
-# NAT traffic from our internal network to the outside world
-nat on $ext_if from 192.168.0.0/24 to any -&amp;gt; ($ext_if:0)
-#...
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;To ensure the new settings are correct, it's a good idea to test with a reboot.&lt;/p&gt;
-&lt;p&gt;Since I often configure &lt;a href="https://github.com/freebsd/vm-bhyve"&gt;vm-bhyve&lt;/a&gt; in my setups, I prefer to install it right away, creating the dataset that will contain the VMs and installation templates. Remember that &lt;code&gt;zroot&lt;/code&gt; is only valid if you installed the entire system on ZFS; otherwise, you'll need to change it to your own dataset:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Install required packages
-pkg install vm-bhyve bhyve-firmware
-# Create a dataset to store VMs
-zfs create -o mountpoint=/zroot/VMs zroot/VMs
-# Enable the vm service at boot
-sysrc vm_enable=&amp;quot;YES&amp;quot;
-# Set the directory for VMs, using the ZFS dataset
-sysrc vm_dir=&amp;quot;zfs:zroot/VMs&amp;quot;
-# Initialize vm-bhyve
-vm init
-# Copy the example templates
-cp /usr/local/share/examples/vm-bhyve/* /zroot/VMs/.templates/
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;At this point, I usually enable the console via &lt;code&gt;tmux&lt;/code&gt;. This means that when a VM is launched, it won't open a VNC port by default, but a &lt;code&gt;tmux&lt;/code&gt; session connected to the VM's serial port. Let's install and configure &lt;code&gt;tmux&lt;/code&gt;:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install -y tmux
-vm set console=tmux
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Let's also attach the switch we created (&lt;code&gt;bridge0&lt;/code&gt;) to &lt;code&gt;vm-bhyve&lt;/code&gt; so we can use it:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;vm switch create -t manual -b bridge0 public
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Now, &lt;code&gt;vm-bhyve&lt;/code&gt; is ready.&lt;/p&gt;
-&lt;p&gt;The basic infrastructure is complete. We now have:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;ZFS&lt;/strong&gt; to ensure data integrity, which will also handle redundancy, etc.&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;BastilleBSD&lt;/strong&gt; to manage jails, useful for backing up Linux, NetBSD, OpenBSD, and non-ZFS FreeBSD machines.&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;vm-bhyve&lt;/strong&gt; to install specific systems (like Proxmox Backup Server).&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h2&gt;Backup Strategies&lt;/h2&gt;
-&lt;p&gt;I use various backup tools, too many to list in this article. So I'll make a broad distinction, describing how to use this server to achieve our goal: securing data.&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;For &lt;strong&gt;FreeBSD servers with ZFS&lt;/strong&gt; (hosts, VMs, jails, hypervisors, and their respective VMs), I use an extremely useful, efficient, and reliable tool: &lt;a href="https://github.com/psy0rz/zfs_autobackup"&gt;zfs-autobackup&lt;/a&gt;.&lt;/li&gt;
-&lt;li&gt;For &lt;strong&gt;Linux servers (without ZFS), NetBSD, OpenBSD&lt;/strong&gt;, etc. (any non-ZFS OS), I usually use &lt;a href="https://www.borgbackup.org/"&gt;BorgBackup&lt;/a&gt;. There are other fantastic tools like &lt;a href="https://restic.net/"&gt;restic&lt;/a&gt;, &lt;a href="https://kopia.io/"&gt;Kopia&lt;/a&gt;, etc., but BorgBackup has never let me down and has served me well even on low-power devices and after incredibly complex disasters.&lt;/li&gt;
-&lt;li&gt;For &lt;strong&gt;Proxmox servers&lt;/strong&gt; (a solution I've used with satisfaction in production since 2013, although I'm recently migrating to FreeBSD/bhyve where possible), I use two possible alternatives (often both at the same time): if the storage is ZFS, I use the &lt;code&gt;zfs-autobackup&lt;/code&gt; approach. In either case, the most practical solution is the Proxmox Backup Server. And the Proxmox Backup Server is one of the reasons I proposed installing &lt;code&gt;vm-bhyve&lt;/code&gt;: running it in a VM and storing the data on the FreeBSD host gives you the best of both worlds. Some time ago, I tried running it in a FreeBSD jail (via Linuxulator), but it didn't work.&lt;/li&gt;
-&lt;/ul&gt;
-&lt;h3&gt;Backups using zfs-autobackup&lt;/h3&gt;
-&lt;p&gt;&lt;code&gt;zfs-autobackup&lt;/code&gt; is an extremely useful and effective tool. It allows for "pull" type backups, as well as having an intermediary host that connects to both the source and destination, which is useful if you don't want direct contact between the source and destination. I won't describe the latter setup, but the documentation is clear, and I have several of them in production, ensuring that the production server and its backup server cannot communicate with each other.&lt;/p&gt;
-&lt;p&gt;I usually create a dataset for each server and instruct &lt;code&gt;zfs-autobackup&lt;/code&gt; to keep that server's backups in that dataset. The snapshots taken and transferred will all be from the same instant, so as not to create a time skew (some tools of this kind snapshot a dataset, then transfer it, which can result in minutes of difference between two different datasets from the same server).&lt;/p&gt;
-&lt;p&gt;I've described in detail how I perform this type of backup in a &lt;a href="https://it-notes.dragas.net/2022/05/30/how-we-are-migrating-many-of-our-servers-from-linux-to-freebsd-part-2/"&gt;previous post&lt;/a&gt;, so I suggest reading that post for reference.&lt;/p&gt;
-&lt;p&gt;Let's install zfs-autobackup on the FreeBSD server:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install py312-zfs-autobackup mbuffer
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;h3&gt;Backups for other servers using BorgBackup&lt;/h3&gt;
-&lt;p&gt;When I don't have ZFS available or need to perform a file-based backup (all or partial), I use a different technique. &lt;code&gt;BorgBackup&lt;/code&gt; backups are primarily "push" based, meaning the client will connect to the backup server. This is not optimal or the most secure approach, as the backup server should, in theory, be hardened. Even when protecting everything via VPN, the risk remains that a compromised server could connect to its backup server and alter or delete the backups. I have seen this happen in ransomware cases (especially in the Microsoft world), and so I try to be careful to minimize this type of problem, mainly through snapshots of the backup server (an operation that will be described later).&lt;/p&gt;
-&lt;p&gt;To ensure the highest possible security, I create a FreeBSD jail on the backup server for each server I need to back up. The advantage of this approach is the complete separation of all servers from each other. By using a regular user inside a jail, a compromised server that connects to its backup server would only be able to reach its own backups, as it would be confined to a user account and, even if it managed to escalate privileges, still be inside a jail.&lt;/p&gt;
-&lt;p&gt;Let's say, for example, we want to back up a server called "ServerA" (great imagination, I know). We create a dedicated jail on the backup server:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Create a new VNET jail named &amp;quot;servera&amp;quot; attached to our bridge
-bastille create -B -g 192.168.0.1 servera 15.1-RELEASE 192.168.0.101/24 bridge0
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;The &lt;code&gt;-g&lt;/code&gt; option sets the jail's gateway to the address of our bridge. If you're adapting an existing jail, check that its &lt;code&gt;/etc/rc.conf&lt;/code&gt; has the same gateway:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# ...
-defaultrouter=&amp;quot;192.168.0.1&amp;quot;
-# ...
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Restart the jail and connect to it:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille restart servera
-bastille console servera
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Now, inside the jail, we install &lt;code&gt;borgbackup&lt;/code&gt;:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;pkg install py312-borgbackup
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;BorgBackup doesn't run a daemon; it's launched by the remote server (which sends its data to the backup server), so it's important that the installed version is compatible with the one on the remote host.&lt;/p&gt;
-&lt;p&gt;Since we'll be using SSH, let's enable it:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service sshd enable
-service sshd start
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;And create a non-privileged user for this purpose:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# The 'adduser' utility provides an interactive way to create a user.
-root@servera:~ # adduser
-Username: servera
-Full name: Server A
-Uid (Leave empty for default): 
-Login group [servera]: 
-Login group is servera. Invite servera into other groups? []: 
-Login class [default]: 
-Shell (sh csh tcsh nologin) [sh]: 
-Home directory [/home/servera]: 
-Home directory permissions (Leave empty for default): 
-Use password-based authentication? [yes]: 
-Use an empty password? (yes/no) [no]: 
-Use a random password? (yes/no) [no]: yes
-Lock out the account after creation? [no]: 
-Username    : servera
-Password    : &amp;lt;random&amp;gt;
-Full Name   : Server A
-Uid         : 1001
-Class       : 
-Groups      : servera 
-Home        : /home/servera
-Home Mode   : 
-Shell       : /bin/sh
-Locked      : no
-OK? (yes/no) [yes]: yes
-adduser: INFO: Successfully added (servera) to the user database.
-adduser: INFO: Password for (servera) is: &amp;lt;random&amp;gt;
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;The user is created and can receive SSH connections. Install the client’s public key and test key-based login before disabling password-based login in the jail’s SSH configuration.&lt;/p&gt;
-&lt;p&gt;As mentioned, the biggest risk of a "push" backup is that a compromised client could access the backup server and delete or encrypt the backup history, rendering it useless.&lt;/p&gt;
-&lt;p&gt;To drastically mitigate this risk, we can configure SSH to force the client to operate in a special Borg mode called &lt;strong&gt;append-only&lt;/strong&gt;. In this mode, the repository can still be read. The point is to prevent permanent removal of its old data through that key, not to make the repository write-only. However, this approach could complicate some client-side operations (like &lt;code&gt;mount&lt;/code&gt;, &lt;code&gt;prune&lt;/code&gt;, etc.), forcing them to be done on the server. For this reason, I won't describe it in this setup, "limiting" myself to taking snapshots of the repositories. It can be a very good practice, so I recommend considering it.&lt;/p&gt;
-&lt;p&gt;Let's initialize the BorgBackup repository. In this example, for simplicity, I won't set up repository encryption. If the jails are on an encrypted dataset or GELI-encrypted disks, there will still be data encryption on the disks, but there will be no protection against someone who could physically access the server while the disks are mounted. As usual, security is like an onion: every layer helps. Personally, I suggest enabling and using it ALWAYS.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# Switch to the new user
-su -l servera
-# Initialize a new Borg repo named &amp;quot;servera&amp;quot; with no encryption (for this example)
-borg init -e none servera
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;The first time a client connects to this unencrypted repository, Borg may ask you to confirm that it is the one you meant to use. Check the host and the repository before accepting.&lt;/p&gt;
-&lt;p&gt;The jail is ready, but it's unreachable from the outside. There are two ways to make it accessible:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Install a VPN system inside the jail itself.&lt;/strong&gt; Using tools like Zerotier or Tailscale (which don't need to expose ports) will immediately create the conditions to connect to the jail, which will remain inaccessible from the outside. As the jail is a VNET jail, we're free to choose any of the supported VPN technologies.&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Expose a port on the backup server&lt;/strong&gt;, i.e., on the host, to allow external connections. Many advise against this path as they consider it less secure. It is, but sometimes we don't have the luxury of installing whatever we want on the server we're backing up.&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;To expose the port, go back to the host and modify the &lt;code&gt;/etc/pf.conf&lt;/code&gt; file, creating the &lt;code&gt;rdr&lt;/code&gt; and &lt;code&gt;pass&lt;/code&gt; rules to let packets in:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# ...
-# Redirect incoming traffic on port 1122 to the jail's SSH port (22)
-rdr on $ext_if inet proto tcp from any to any port = 1122 -&amp;gt; 192.168.0.101 port 22
-# ...
-# Allow incoming traffic on port 1122
-pass in on $ext_if inet proto tcp from any to 192.168.0.101 port 22 flags S/SA keep state
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Reload the &lt;code&gt;pf&lt;/code&gt; configuration:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service pf reload
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;The jail will now be reachable on the server's public IP, on port 1122. Obviously, this port number is for illustrative purposes, and I used &lt;code&gt;from any&lt;/code&gt;, but for better security, you should replace &lt;code&gt;any&lt;/code&gt; with the IP address of the server that will be connecting to perform the backup.&lt;/p&gt;
-&lt;p&gt;By repeating this process for each server and creating a separate jail for each, you can have isolated jails in separate datasets with their backups, potentially setting space limits using ZFS quotas.&lt;/p&gt;
-&lt;p&gt;It's important to remember that backing up a live filesystem (i.e., without a snapshot or dumps) has a very high probability of being impossible to restore completely. Databases hate this approach because files will change while being copied and tend to get corrupted. Of course, it depends on the nature of the data (a backup of a static website will have no issues, but a WordPress database probably will), but it's crucial to think about a technique to snapshot the filesystem before proceeding. For example, I have already written about how to create snapshots on FreeBSD with UFS in a previous article: &lt;a href="https://it-notes.dragas.net/2024/06/04/freebsd-tips-and-tricks-creating-snapshots-with-ufs/"&gt;FreeBSD tips and tricks: creating snapshots with UFS&lt;/a&gt;.&lt;/p&gt;
-&lt;p&gt;I will cover other operating systems in a future, dedicated post.&lt;/p&gt;
-&lt;h3&gt;Proxmox Backup Server in a Dedicated VM&lt;/h3&gt;
-&lt;p&gt;Proxmox Backup Server (PBS) first introduced S3 storage as a preview in 4.0. Since &lt;a href="https://pbs.proxmox.com/docs/storage.html#datastores-with-s3-backend"&gt;version 4.2&lt;/a&gt;, it is a supported backend. This is excellent news as it decouples the server from the data. There are great open-source S3 implementations, like &lt;a href="https://min.io/"&gt;Minio&lt;/a&gt; or &lt;a href="https://github.com/seaweedfs/seaweedfs"&gt;SeaweedFS&lt;/a&gt;, which allow for clustering, replication, etc. In this "simple" case, we will install Proxmox Backup Server in a small VM, while for the data, we'll install SeaweedFS in a native FreeBSD jail. I used Minio in the original version of this post. Its community repository has since been archived, so for a new installation I'm using SeaweedFS. The advantage is undeniable: the VM will only serve as an "intermediary", but the data will rest directly on the FreeBSD host's dataset, natively. It will also be possible to specify other external endpoints, other repositories, etc.&lt;/p&gt;
-&lt;p&gt;As a philosophy, I tend not to use external providers unless for specific needs, so installing SeaweedFS in a jail is a perfect solution to manage this situation.&lt;/p&gt;
-&lt;p&gt;Let's install PBS by downloading &lt;a href="https://www.proxmox.com/en/downloads/proxmox-backup-server/iso/proxmox-backup-server-4-2-iso-installer"&gt;the 4.2 ISO from Proxmox&lt;/a&gt;.&lt;/p&gt;
-&lt;p&gt;The directory to download to is the &lt;code&gt;vm-bhyve&lt;/code&gt; ISOs directory. It's not strictly necessary, but it's useful for not "losing" it somewhere. So, go to the directory and download it:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;cd /zroot/VMs/.iso
-fetch https://enterprise.proxmox.com/iso/proxmox-backup-server_4.2-1.iso
-sha256 proxmox-backup-server_4.2-1.iso
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Now let's create a VM with &lt;code&gt;vm-bhyve&lt;/code&gt;. We can start from the default template, but we'll make some modifications to optimize performance. In this example, I'm giving it 30 GB of disk space, 2 GB of RAM, and 2 cores for a test. For a real setup, consult &lt;a href="https://pbs.proxmox.com/docs/installation.html#recommended-server-system-requirements"&gt;the PBS requirements&lt;/a&gt; and size the cache separately.&lt;/p&gt;
-&lt;p&gt;If you want to store all backups inside the VM, you'll need to size the virtual disk correctly (or create and attach another one). In this case, I will focus on the "clean" VM that will store its data in a dedicated jail with SeaweedFS. PBS still needs a persistent local cache even with S3. For a few test files a small path on the VM disk is fine, but Proxmox recommends 64 to 128 GiB for normal use. I would put that cache on a separate disk or filesystem, not squeeze it onto the 30 GB system disk.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;vm create -t default -s 30G -m 2G -c 2 pbs
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Once the empty VM is created, let's modify its options:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;vm configure pbs
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;We will modify the VM to be UEFI and to use the NVME disk driver - bhyve &lt;a href="https://it-notes.dragas.net/2024/06/10/proxmox-vs-freebsd-which-virtualization-host-performs-better/"&gt;performs significantly better on NVME than virtio, as previously tested&lt;/a&gt;:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;loader=&amp;quot;uefi&amp;quot;
-cpu=&amp;quot;2&amp;quot;
-memory=&amp;quot;2G&amp;quot;
-network0_type=&amp;quot;virtio-net&amp;quot;
-network0_switch=&amp;quot;public&amp;quot;
-disk0_type=&amp;quot;nvme&amp;quot;
-disk0_name=&amp;quot;disk0.img&amp;quot;
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Fortunately, the Proxmox team has provided for the installation of the Backup Server on devices without a graphical interface, so the boot menu will allow installation via serial console. Let's launch the installation and connect to the virtual serial console:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;cd /zroot/VMs/.iso
-vm install pbs proxmox-backup-server_4.2-1.iso
-vm console pbs
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Select the installation via &lt;strong&gt;Terminal UI (serial console)&lt;/strong&gt; and proceed normally as if it were a physical host, assigning an IPv4 address from the &lt;code&gt;192.168.0.x&lt;/code&gt; range (in this example, I'll use &lt;code&gt;192.168.0.3&lt;/code&gt;).&lt;/p&gt;
-&lt;p&gt;This way, the Proxmox Backup Server will run in a VM, with the ability to take snapshots before updates, etc., without any worries.&lt;/p&gt;
-&lt;p&gt;Once the installation is complete, PBS will reboot and listen on port 8007 of its IP. Update PBS from your configured package repository before creating the datastore. Again, as with the jails, we have two options: install a VPN system within the VM itself (thus exposing it automatically only on that VPN - generally a more secure operation) or expose port 8007 on the server's public IP.&lt;/p&gt;
-&lt;p&gt;In the latter case, add the relevant lines to the &lt;code&gt;/etc/pf.conf&lt;/code&gt; file on the FreeBSD backup server:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;# ...
-# Redirect incoming traffic on port 8007 to the PBS VM's web interface
-rdr on $ext_if inet proto tcp from any to any port = 8007 -&amp;gt; 192.168.0.3 port 8007
-# ...
-# Allow that traffic to pass
-pass in on $ext_if inet proto tcp from any to 192.168.0.3 port 8007 flags S/SA keep state
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Reload the &lt;code&gt;pf&lt;/code&gt; configuration:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;service pf reload
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;The PBS VM configuration is complete. If you chose to use the PBS's internal disk as a repository, no further operations are necessary (other than the normal repository creation, etc., within PBS).&lt;/p&gt;
-&lt;p&gt;In this case, however, we will use a different approach.&lt;/p&gt;
-&lt;h4&gt;Creating a SeaweedFS Jail as a Data Repository for PBS&lt;/h4&gt;
-&lt;p&gt;This approach, in my opinion, has a number of important advantages. The first is that SeaweedFS will run in a dedicated jail on the host, at full performance, and will store the data directly on the physical ZFS datapool, thus removing any other layer in between. This jail could potentially be moved to another host (by connecting PBS and the jail via VPN), or made redundant separately. In this example I'm running a single SeaweedFS server, not a cluster.&lt;/p&gt;
-&lt;p&gt;Let's create a dedicated jail with SeaweedFS and put it on the bridge, so that PBS can access it on the LAN. I will use a separate dataset inside &lt;code&gt;bckpool&lt;/code&gt; for both the volume data and the filer database. If you have to unlock and import that pool manually after a reboot, do that and check that the dataset is mounted before starting this jail.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;bastille create -B -g 192.168.0.1 seaweedfs 15.1-RELEASE 192.168.0.11/24 bridge0
-zfs create -o mountpoint=/mnt/pbs-s3 bckpool/pbs-s3
-bastille cmd seaweedfs mkdir -p /var/db/seaweedfs
-bastille mount seaweedfs /mnt/pbs-s3 /var/db/seaweedfs nullfs rw 0 0
-bastille console seaweedfs
-pkg install -y seaweedfs
-chown seaweedfs:seaweedfs /var/db/seaweedfs
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;PBS, even on the LAN, wants an encrypted connection. We can make a certificate for the jail's IP with OpenSSL. Since it's self-signed, take note of its SHA-256 fingerprint: we'll need it in PBS later.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;install -d -o root -g seaweedfs -m 0750 /usr/local/etc/seaweedfs
-cd /usr/local/etc/seaweedfs
-umask 077
-openssl req -x509 -newkey rsa:3072 -nodes -days 90 -subj '/CN=192.168.0.11' \
-  -addext 'subjectAltName=IP:192.168.0.11' -keyout s3.key -out s3.crt
-openssl x509 -in s3.crt -noout -fingerprint -sha256
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Create &lt;code&gt;/usr/local/etc/seaweedfs/s3.json&lt;/code&gt; with a dedicated identity for PBS. Replace both values with your own random keys. This identity can list, read, write and delete objects in the &lt;code&gt;pbs&lt;/code&gt; bucket, but it doesn't need to administer the rest of the server. Keep that in mind when planning snapshots and the independent copies mentioned above.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-json"&gt;{
-  &amp;quot;identities&amp;quot;: [
-    {
-      &amp;quot;name&amp;quot;: &amp;quot;pbs&amp;quot;,
-      &amp;quot;credentials&amp;quot;: [{&amp;quot;accessKey&amp;quot;:&amp;quot;REPLACE_ACCESS_KEY&amp;quot;,&amp;quot;secretKey&amp;quot;:&amp;quot;REPLACE_SECRET_KEY&amp;quot;}],
-      &amp;quot;actions&amp;quot;: [&amp;quot;Read:pbs&amp;quot;, &amp;quot;Write:pbs&amp;quot;, &amp;quot;List:pbs&amp;quot;, &amp;quot;Tagging:pbs&amp;quot;]
-    }
-  ]
-}
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;At this point, enable and configure SeaweedFS in &lt;code&gt;/etc/rc.conf&lt;/code&gt; using &lt;code&gt;sysrc&lt;/code&gt;:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;chown root:seaweedfs s3.key s3.crt s3.json
-chmod 0640 s3.key s3.crt s3.json
-sysrc seaweedfs_enable=YES
-sysrc seaweedfs_options='server -dir=/var/db/seaweedfs -master.dir=/var/db/seaweedfs -volume.max=4 -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=192.168.0.11 -s3.port=9000 -s3.cert.file=/usr/local/etc/seaweedfs/s3.crt -s3.key.file=/usr/local/etc/seaweedfs/s3.key -s3.config=/usr/local/etc/seaweedfs/s3.json -s3.allowDeleteBucketNotEmpty=false -s3.autoCreateBucket=false -s3.port.iceberg=0 -s3.port.lance=0'
-service seaweedfs start
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;If everything went correctly, SeaweedFS is now running. Its master, volume server and filer stay on loopback; PBS connects to the S3 endpoint on the private bridge. I don't forward any SeaweedFS ports to the Internet. Remember that PF skips &lt;code&gt;bridge0&lt;/code&gt; in this example. If there are jails or VMs you don't trust on the same bridge, isolate the PBS-to-SeaweedFS link or filter traffic within that network. If you regenerate the certificate, update its fingerprint in PBS.&lt;/p&gt;
-&lt;p&gt;It's now time to create the bucket. Do this from inside the jail with the local SeaweedFS shell:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;At the prompt, run &lt;code&gt;s3.bucket.create -name pbs&lt;/code&gt;, then &lt;code&gt;s3.bucket.list&lt;/code&gt; to check it. Once the bucket is created, you can configure PBS to use it. As before, I suggest using an SSH tunnel to reach the PBS web interface.&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;ssh user@backupServerIP -L8007:192.168.0.3:8007
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;This way, we'll create a tunnel between the FreeBSD backup server and our workstation, mapping &lt;code&gt;127.0.0.1:8007&lt;/code&gt; to &lt;code&gt;192.168.0.3:8007&lt;/code&gt; (the PBS web interface).&lt;/p&gt;
-&lt;p&gt;Connect to PBS via &lt;code&gt;https://127.0.0.1:8007&lt;/code&gt; and go to &lt;strong&gt;S3 Endpoints&lt;/strong&gt;. Set a name, use &lt;code&gt;192.168.0.11&lt;/code&gt; as the endpoint and &lt;code&gt;9000&lt;/code&gt; as the port, enter the access and secret keys, and the certificate fingerprint we generated earlier. &lt;strong&gt;Enable "Path Style"&lt;/strong&gt; for this endpoint.&lt;/p&gt;
-&lt;p&gt;Then go to &lt;strong&gt;Datastores&lt;/strong&gt; and add it, as you would for any other S3 datastore, by specifying the created bucket and a local directory where the system will keep its cache. I will call both the datastore and the bucket &lt;code&gt;pbs&lt;/code&gt; in this example. If everything was set up correctly, PBS will create its structure in the bucket, and from that moment on, you can use it.&lt;/p&gt;
-&lt;p&gt;I wouldn't stop at seeing a green backup job. Make a small backup, keep its checksum and (if you used client-side encryption) its key outside PBS, and shut down the first VM. Then set up a new PBS, register the same endpoint, and attach the same bucket and datastore name with an empty local cache. Here is the CLI command on the replacement PBS, with the endpoint registered as &lt;code&gt;seaweedfs&lt;/code&gt;:&lt;/p&gt;
-&lt;pre class="highlight"&gt;&lt;code class="language-bash"&gt;proxmox-backup-manager datastore create pbs /mnt/pbs-cache \
-  --backend type=s3,client=seaweedfs,bucket=pbs \
-  --reuse-datastore true --overwrite-in-use true
-&lt;/code&gt;&lt;/pre&gt;
-
-&lt;p&gt;Never use the overwrite option to share a datastore between two running PBS instances. Restore the backup from the replacement VM and compare the checksum. This is what tells you whether the VM is really replaceable. It doesn't make a second copy: if PBS and SeaweedFS run on the same host, you still need an independent backup elsewhere.&lt;/p&gt;
-&lt;h3&gt;Taking Local Snapshots of Backups&lt;/h3&gt;
-&lt;p&gt;One of the most common techniques used in ransomware attacks is to also delete or encrypt backups. They often use automated methods, relying on the fact that many (too many!) consider a "backup" to be a simple copy of files to a network share. However, it's not impossible that, in specific cases, they might compromise the machine and connect to the backup server. This is nearly impossible with a "pull" type backup (like the one managed by &lt;code&gt;zfs-autobackup&lt;/code&gt;) but is still possible with the "push" approach, which involves using BorgBackup or similar tools.&lt;/p&gt;
-&lt;p&gt;This happened to one of my clients once - in that case, the problem originated internally, from an employee who wanted to cover up his mistake, inadvertently creating a disaster - but that will be material for another post.&lt;/p&gt;
-&lt;p&gt;Fortunately, the client had a system that solved the problem: thanks to ZFS, we can have local snapshots on the backup server, which are invisible and inaccessible to the production server. Since we have already installed &lt;code&gt;zfs-autobackup&lt;/code&gt;, it's easy to use it for this purpose as well. I've already talked about this in a &lt;a href="https://it-notes.dragas.net/2024/08/21/automating-zfs-snapshots-for-peace-of-mind/"&gt;previous article&lt;/a&gt; and won't rewrite the steps here. Just consult that article, keeping in mind that in this case, it's not advisable to snapshot all the datasets on the backup server (the space would grow exponentially), but only those at risk. In the cases analyzed in this post, this applies only to the &lt;code&gt;push&lt;/code&gt; part, as PBS will also be accessible only from the Proxmox servers and not from the VMs they contain. If, in this case too, you don't trust those who manage the Proxmox servers, set up snapshots of the SeaweedFS dataset as well. Keep the filer database and its volume data together, and keep a copy of the jail configuration and keys separately.&lt;/p&gt;
-&lt;h3&gt;Conclusion&lt;/h3&gt;
-&lt;p&gt;This long post aims to analyze, in a general way, how I believe one can manage reasonably secure backups of their data. Obviously, there are many variables, additional precautions, possible optimizations, hardening, etc., that must be studied on a case-by-case basis. There are old rules, new rules, old and new philosophies. Recently, many people who have embraced the cloud have often stopped thinking about backups, only to realize it when something happens and the data has, indeed, vanished... into the clouds.&lt;/p&gt;
-&lt;p&gt;In this post, I have generically covered the setup of the backup server, and this demonstrates how FreeBSD, thanks to its features, can be considered an ideal platform for this type of task.&lt;/p&gt;
-&lt;p&gt;In the next articles in this series, I will examine the client side, i.e., how to structure them for a sufficiently reliable backup, and how to monitor everything - because I've seen this too: people resting easy because the backup was supposedly running every night, but in fact, the backup had been failing every night for more than 4 years.&lt;/p&gt;
-&lt;p&gt;Stay Tuned and stay...backupped!&lt;/p&gt;</description>
-      <guid isPermaLink="true">https://it-notes.dragas.net/2025/07/29/make-your-own-backup-system-part-2-forging-the-freebsd-backup-stronghold/</guid>
-      <pubDate>Tue, 29 Jul 2025 08:00:00 +0200</pubDate>
     </item>
   </channel>
 </rss>
