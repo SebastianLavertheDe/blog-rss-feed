@@ -5,7 +5,817 @@
     <link>https://bair.berkeley.edu/blog/</link>
     <description>The BAIR Blog</description>
     <language>en</language>
-    <lastBuildDate>Mon, 21 Dec 2026 21:33:44 +0000</lastBuildDate>
+    <lastBuildDate>Tue, 22 Dec 2026 03:10:23 +0000</lastBuildDate>
+    <item>
+      <title>Hardening Neural Networks for Space</title>
+      <link>https://bair.berkeley.edu/blog/2026/12/22/hardening-intelligence/</link>
+      <description>&lt;p&gt;With recent &lt;a href="https://nvidianews.nvidia.com/news/nvidia-launches-vera-rubin-nvl72-space-computing-platform-in-partnership-with-spacex"&gt;excitement&lt;/a&gt; on deploying new computing platforms to space, it is clear that future deep learning models will increasingly be run in extremely hostile environments—places where the hardware itself is hard to protect, like spacecraft, particle detectors, and reactors. A model’s weights, stored in memory, remain susceptible to degradation from a high-energy particle that can flip bits and silently change the model’s performance. We introduce &lt;a href="https://arxiv.org/abs/2610.27621"&gt;Projection Healing&lt;/a&gt;, a runtime defense that detects this damage and repairs both the weights and activations at inference time, without keeping extra copies of the network. On commodity hardware, it gives roughly a 2× increase in survivability.&lt;/p&gt;
+
+&lt;!--more--&gt;
+
+&lt;p class="post-origin"&gt;This post is based on the paper &lt;a href="https://arxiv.org/abs/2610.27621"&gt;A Radiation-Hardened, Fault-Aware Quantized Neural Network That Self-Heals&lt;/a&gt;.&lt;/p&gt;
+
+&lt;p style="text-align:center;"&gt;
+&lt;img src="https://bair.berkeley.edu/static/blog/hardening-intelligence/image1.jpg" alt="ATLAS detector at CERN, a nuclear reactor core, and the James Webb Space Telescope" width="100%" /&gt;
+&lt;br /&gt;&lt;i&gt;&lt;b&gt;Where these failures show up.&lt;/b&gt; High-radiation settings such as particle accelerators at CERN (left), a nuclear reactor core (center), and the James Webb Space Telescope (right). Instruments and flight software in these settings are already radiation-hardened. A deployed model usually is not. Image generated with Gemini.&lt;/i&gt;
+&lt;/p&gt;
+
+&lt;h2 id="our-problem-even-a-single-particle-can-be-catastrophic"&gt;Our problem: even a single particle can be catastrophic&lt;/h2&gt;
+
+&lt;p&gt;Typical model weights are stored on a GPU’s High Bandwidth Memory (HBM). The part that gives the HBM its “high bandwidth” comes from stacking multiple layers of DRAM dies to cram more lanes to connect the memory to the compute die. For reference, DRAM stacks on an H100 are 12 layers deep.&lt;/p&gt;
+
+&lt;p style="text-align:center;"&gt;
+&lt;img src="https://bair.berkeley.edu/static/blog/hardening-intelligence/image2.png" alt="Stacked High Bandwidth Memory" width="80%" /&gt;
+&lt;br /&gt;&lt;i&gt;&lt;b&gt;Stacked High Bandwidth Memory.&lt;/b&gt; HBM reaches its bandwidth by stacking DRAM dies and connecting them with through-silicon vias. Source: Semiconductor Engineering.&lt;/i&gt;
+&lt;/p&gt;
+
+&lt;p&gt;This is great news, until a high-energy particle strikes the silicon. Whether it’s from nuclear reactions or cosmic rays in space, these particles interact with our chips and can leave tracks of cascading charge that flips a stored bit as it dumps its kinetic energy into our equipment. Typically, modern memory includes error-correcting codes (ECC), but standard ECC is built for single-bit errors. In a stacked device, one particle can disturb cells both across a die and down through the stack. The result is an annoying cluster of corrupted cells—a multi-bit upset—which ECC struggles to correct. Left untreated, the model then runs on damaged weights, and when there is no label at inference time, performance fails silently.&lt;/p&gt;
+
+&lt;h2 id="our-solution-projection-healing"&gt;Our solution: Projection Healing&lt;/h2&gt;
+
+&lt;p&gt;To deal with this, we introduce Projection Healing. This gives the network a chance to detect any damage and correct it on the forward pass. The core idea rests on the manifold hypothesis: that real data, and after successful training a model’s latent representations, lie on a low-dimensional surface embedded in a higher-dimensional ambient space. The simple exploit is that random perturbations like bit flips do not live on that surface, so a small (or big!) corruption tends to push a latent vector off the manifold the network expects.&lt;/p&gt;
+
+&lt;p style="text-align:center;"&gt;
+&lt;img src="https://bair.berkeley.edu/static/blog/hardening-intelligence/image3.gif" alt="Off the manifold" width="100%" /&gt;
+&lt;br /&gt;&lt;i&gt;&lt;b&gt;Off the manifold.&lt;/b&gt; Clean data lives on a lower-dimensional surface. A bit flip pushes a representation into one of the many directions that are not on that surface.&lt;/i&gt;
+&lt;/p&gt;
+
+&lt;p&gt;Designing an algorithm that is fault-tolerant to these bit flips then reduces to two questions: can we tell when a vector has left the manifold, and can we put it back?&lt;/p&gt;
+
+&lt;h3 id="detection"&gt;Detection&lt;/h3&gt;
+
+&lt;p&gt;First, detection isolates a &lt;strong&gt;syndrome&lt;/strong&gt;, the part of the vector we will remove. Take a weight row or activation $\mathbf{t}\in\mathbb{R}^{1\times N}$ and a fixed rank-$k$ basis $B$ (we use the DCT-II basis, which can be recomputed at runtime). The first pass rebuilds $\mathbf{t}$ in that subspace and scores each coordinate by how far it moved, normalized by the peak amplitude of the row:&lt;/p&gt;
+
+\[\mathbf{t}_{\mathrm{rec}} = \mathbf{t}BB^{\mathsf{T}}, \qquad
+\mathbf{s} = \frac{(\mathbf{t}-\mathbf{t}_{\mathrm{rec}})^{2}}{\max(|\mathbf{t}|)^{2}+\epsilon}.
+\tag{1}\]
+
+&lt;p&gt;A vector that already lies in the subspace is unchanged by $BB^{\mathsf{T}}$, so the syndrome $\mathbf{s}$ in Equation (1) is zero and we leave it alone. A row is opened for repair only when that peak score is both large and concentrated in a few coordinates,&lt;/p&gt;
+
+\[f = \mathbf{1}\!\left(\max(\mathbf{s})&amp;gt;\tau_{\mathrm{flag}}\;\wedge\;\max(\mathbf{s})&amp;gt;2\,\mathrm{mean}(\mathbf{s})+\epsilon\right),
+\tag{2}\]
+
+&lt;p&gt;and each coordinate then gets a blend weight from a steep logistic, gated by the row flag $f$:&lt;/p&gt;
+
+\[\alpha_i = \sigma\!\left(S(s_i-T)\right)\,f.
+\tag{3}\]
+
+&lt;p&gt;If $f=0$, Equation (3) sets every $\alpha_i$ to zero. If the syndrome is large, $\alpha_i$ near one marks that coordinate as damaged.&lt;/p&gt;
+
+&lt;p style="text-align:center;"&gt;
+&lt;img src="https://bair.berkeley.edu/static/blog/hardening-intelligence/image4.gif" alt="Detection" width="100%" /&gt;
+&lt;br /&gt;&lt;i&gt;&lt;b&gt;Detection.&lt;/b&gt; Project the vector and subtract, as in Equation (1). A difference of zero means the vector is left alone. A large difference is the syndrome, and Equation (3) marks those coordinates for repair.&lt;/i&gt;
+&lt;/p&gt;
+
+&lt;h3 id="correction"&gt;Correction&lt;/h3&gt;
+
+&lt;p&gt;The blend weights $\boldsymbol{\alpha}$ from Equation (3) tell us which coordinates to repair and which to keep. That matters because a particle strike, given a particular memory layout, corrupts some entries of a weight row or activation and not others. Masking the flagged coordinates removes the spike, but a “hole” is still not the same as a point on the manifold. We fill the hole by projecting only the surviving coordinates,&lt;/p&gt;
+
+\[\mathbf{t}_{\mathrm{clean}} = \mathbf{t}\odot(1-\boldsymbol{\alpha}), \qquad
+\mathbf{t}_{\mathrm{rec2}} = \mathbf{t}_{\mathrm{clean}}BB^{\mathsf{T}}.
+\tag{4}\]
+
+&lt;p&gt;A single projection is not enough. The operator $BB^{\mathsf{T}}$ mixes coordinates, so applying it directly to the corrupted vector both sees the fault and keeps a piece of it, smearing the error across entries that were fine. Equation (4) avoids that by building the repair from $\mathbf{t}_{\mathrm{clean}}$. We then write the healed row as the healthy coordinates of the original plus the inpainted values only where the gate opened:&lt;/p&gt;
+
+\[\mathbf{t}'
+= \underbrace{\mathbf{t}\odot(1-\boldsymbol{\alpha})}_{\text{healthy coordinates}}
++ \underbrace{\mathbf{t}_{\mathrm{rec2}}\odot\boldsymbol{\alpha}}_{\text{repaired coordinates}}.
+\tag{5}\]
+
+&lt;p&gt;Clean entries stay as they were. Damaged entries are replaced by values consistent with the subspace.&lt;/p&gt;
+
+&lt;p style="text-align:center;"&gt;
+&lt;img src="https://bair.berkeley.edu/static/blog/hardening-intelligence/image5.gif" alt="Correction" width="100%" /&gt;
+&lt;br /&gt;&lt;i&gt;&lt;b&gt;Correction.&lt;/b&gt; Once damaged coordinates are flagged, only those entries are repaired, and the missing values are filled back in from the subspace.&lt;/i&gt;
+&lt;/p&gt;
+
+&lt;h2 id="getting-the-projection"&gt;Getting the projection&lt;/h2&gt;
+
+&lt;p&gt;So far the outlined method requires us to know what projection matrix to use beforehand. In training we align the weights and activations to a computable projection basis (at inference time) of one’s choosing. We show in our work that the choice of basis isn’t important, but the choice of dimension matters more. This process of alignment in training is part of the growing paradigm of fault-aware training.&lt;/p&gt;
+
+&lt;h2 id="what-we-found"&gt;What we found&lt;/h2&gt;
+
+&lt;p&gt;Putting this all together, Projection Healing gives roughly a 2× increase in survivability relative to an unprotected network on commodity hardware. The method does not replace ECC, shielding, or redundant hardware. It is a check inside the model, and it can sit alongside those defenses.&lt;/p&gt;
+
+&lt;p&gt;There is still a lot to do. The scrub schedule, how often a repaired value is written back, and how the same idea behaves in larger models are all open. Our work highlights that fault tolerance does not have to stop at the memory controller; instead, it can be designed into the network weights themselves.&lt;/p&gt;
+
+&lt;h2 id="citation"&gt;Citation&lt;/h2&gt;
+
+&lt;div class="language-bibtex highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;&lt;span class="nc"&gt;@article&lt;/span&gt;&lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="nl"&gt;ma2026radiationhardened&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;title&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{A Radiation-Hardened, Fault-Aware Quantized Neural Network That Self-Heals}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;author&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{Peter Xiangyuan Ma and Joshua S. Bloom}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;year&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{2026}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;eprint&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{2610.27621}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;archivePrefix&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{arXiv}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;primaryClass&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{cs.LG}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
+  &lt;span class="na"&gt;url&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{https://arxiv.org/abs/2610.27621}&lt;/span&gt;
+&lt;span class="p"&gt;}&lt;/span&gt;
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+</description>
+      <guid isPermaLink="true">https://bair.berkeley.edu/blog/2026/12/22/hardening-intelligence/</guid>
+      <pubDate>Mon, 21 Dec 2026 13:30:00 -0800</pubDate>
+    </item>
+    <item>
+      <title>Learning Continually from Inference Compute</title>
+      <link>https://bair.berkeley.edu/blog/2026/12/21/population-serving/</link>
+      <description>&lt;div class="population-serving"&gt;
+&lt;figure class="fig single wide" data-label="fig:population-serving" id="fig-population-serving"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/population_serving_bots.svg" width="675" height="270" alt="Population serving. Today: the same model, theta with a lock, is served as identical copies, and its queries are not scored. Population serving: 1 perturb the source model theta_t, 2 serve and score: each perturbed copy theta_t plus sigma epsilon_i answers its own queries and collects a reward for each, 3 merge the copies into theta_t+1, which is served in the next serving window" fetchpriority="high" /&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 1.&lt;/span&gt; &lt;strong&gt;Population serving.&lt;/strong&gt; &lt;em&gt;Left:&lt;/em&gt; today, every user is served the exact same model, and the compute spent serving it is not reused. &lt;em&gt;Right:&lt;/em&gt; we propose population serving, where &lt;strong&gt;(1)&lt;/strong&gt; we add a small amount of Gaussian noise to a common source model \(\theta_t\) to create a population of \(N\) perturbations and serve users a population of models instead of a single model, &lt;strong&gt;(2)&lt;/strong&gt; each perturbation serves its own users and is scored on the traffic it receives, and &lt;strong&gt;(3)&lt;/strong&gt; the perturbations are periodically merged into a new source model &lt;span class="nw"&gt;\(\theta_{t+1}\),&lt;/span&gt; from which a fresh population is drawn and served in the next serving window.&lt;/figcaption&gt;
+&lt;/figure&gt;
+
+&lt;section class="sec intro" id="sec-intro" data-label="sec:intro" data-num=""&gt;
+&lt;div class="takeaway"&gt;&lt;div class="takeaway-title"&gt;TL;DR&lt;/div&gt;
+&lt;div class="takeaway-body"&gt;
+&lt;p&gt;&lt;strong&gt;A deployed model can continually learn from the inference compute it already uses.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;We present a new inference paradigm called &lt;strong&gt;population serving&lt;/strong&gt;: instead of serving every user the exact same weights, serve a population of \(N\) perturbations of a common model, score each perturbation on the real traffic it receives, and periodically merge the perturbations together to enable learning continually during inference, using only inference compute used to serve the model.&lt;/p&gt;
+&lt;/div&gt;&lt;/div&gt;
+&lt;p&gt;Deployed models interact with millions of users every day, generating vast amounts of data and consuming substantial inference compute. Currently, this experience is used to improve models indirectly, where the deployment data is used in the pre-training and post-training of subsequent generations of models, and training environments are created around situations encountered during use. The experience from deployment is reused, but the computation spent generating it is not. We therefore ask: &lt;em&gt;how can we use the ever-increasing amount of inference compute spent during deployment to improve models?&lt;/em&gt;&lt;/p&gt;
+&lt;p&gt;An obvious solution is to use the current backpropagation-based training stack during deployment. However, this introduces an immediate problem: backpropagation requires storing activations and computing gradients during inference, making inference more expensive. In the compute-bound world we live in right now, with an ever-increasing demand for AI and not enough compute to support it, learning during deployment cannot come at the cost of making inference more expensive. From a practical point of view, this makes one thing clear to us, &lt;em&gt;that models learning during deployment cannot be achieved through gradient-based learning algorithms at the moment.&lt;/em&gt;&lt;/p&gt;
+&lt;p&gt;We therefore turn to gradient-free optimization methods for a solution, and in particular to Evolution Strategies (ES), which has recently been shown to be effective for fine-tuning LLMs (&lt;a class="cite" href="#ref-qiu2026es" data-key="qiu2026es"&gt;Qiu et al., 2026&lt;/a&gt;). ES is attractive because it can learn just from the forward passes a model already performs to answer user requests. This makes learning from deployment compute possible with only a minor modification to how models are served: instead of serving every user the exact same model, we serve a population of perturbations of a common model. This requires a new paradigm for serving models for inference, which we call &lt;strong&gt;population serving&lt;/strong&gt;. Each served perturbation is scored on the traffic it receives and the population is periodically merged to improve models on the fly. Population serving is not a replacement for pre-training or post-training. It is a stage that comes after them, a kind of &lt;em&gt;post-post-training&lt;/em&gt;, where population serving keeps improving a model using the compute spent serving it.&lt;/p&gt;
+&lt;p&gt;ES has so far been shown to work when every perturbation is evaluated on the same data, decoded greedily, and scored by a perfect verifier. None of this holds during deployment, where each perturbation sees its own stream of requests, decodes with sampling, and is scored by rewards that can be wrong. The primary question we aim to answer in this blog is therefore&amp;#8288;&amp;mdash;&lt;strong&gt;can ES still learn effectively under the conditions encountered during deployment?&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;And to our surprise, we find that it does!&lt;/p&gt;
+&lt;p&gt;Our main findings are as follows:&lt;/p&gt;
+&lt;ul class="bullets"&gt;
+&lt;li&gt;&lt;strong&gt;Population serving enables parametric learning during inference.&lt;/strong&gt; Under deployment conditions, serving populations of a common model followed by periodic merging can enable learning in single-turn, multi-turn agentic, and massively multi-task problem settings. Notably, this shows that ES can learn with a group size of 1, something group-based RL methods like GRPO cannot do.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;ES learns with imperfect verification.&lt;/strong&gt; Even with large amounts of reward verdicts flipped at random, the model keeps most of the gain it makes with a perfect judge. More interestingly, fixing verifier errors midway during inference can recover most of the incurred loss in performance.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Forgetting can be contained.&lt;/strong&gt; General-benchmark scores drop in almost every run, by up to 29 points, but anchored weight decay (&lt;a class="cite" href="#ref-schweighofer2026overcoming" data-key="schweighofer2026overcoming"&gt;Schweighofer et al., 2026&lt;/a&gt;) removes most of the loss at no cost to learning.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class="sec" id="sec-population-serving" data-label="sec-population-serving" data-num="1"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;1&lt;/span&gt;Population Serving: Turning Inference into a Training Environment&lt;/h2&gt;
+&lt;p&gt;Today, every user who sends a query to a deployed model is served the exact same set of weights. A model answers a billion questions in a day and is, at the end of that day, precisely the model it was at the start. Nothing it saw, nothing it got right, nothing it got wrong, leaves any trace on its parameters. We propose to change this with a single modification to how models are served through &lt;em&gt;population serving&lt;/em&gt;, as shown in Figure &lt;a class="xref figref" href="#fig-population-serving"&gt;1&lt;/a&gt;. It goes as follows:&lt;/p&gt;
+&lt;ol class="steps"&gt;
+&lt;li&gt;&lt;span class="step-n"&gt;1&lt;/span&gt;&lt;div&gt;&lt;strong&gt;Serve a population of perturbations.&lt;/strong&gt; Instead of serving each user the exact same model, we serve different perturbations of a common source model. Each perturbation is the source model with a small amount of Gaussian noise added to its weights.&lt;/div&gt;&lt;/li&gt;
+&lt;li&gt;&lt;span class="step-n"&gt;2&lt;/span&gt;&lt;div&gt;&lt;strong&gt;Score them on real traffic.&lt;/strong&gt; Every perturbation accumulates rewards on the queries it encounters, and these rewards are aggregated into a single fitness score for that perturbation.&lt;/div&gt;&lt;/li&gt;
+&lt;li&gt;&lt;span class="step-n"&gt;3&lt;/span&gt;&lt;div&gt;&lt;strong&gt;Merge, and serve again.&lt;/strong&gt; Periodically, the perturbations are combined into a new source model through a reward-weighted update (defined below). The new model can be evaluated for reliability and safety, and a fresh population is drawn from it and served.&lt;/div&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;The fundamental idea behind &lt;em&gt;population serving&lt;/em&gt; is grounded in why zeroth-order gradient methods work in the first place. In zeroth-order learning, each perturbation casts a vote in the direction towards which a deployed model should move to optimize a reward function (&lt;a class="cite" href="#ref-salimans2017es" data-key="salimans2017es"&gt;Salimans et al., 2017&lt;/a&gt;). The merge step is a simple linear combination of perturbative noise, weighted by the z-scored rewards for each perturbation as shown below:&lt;/p&gt;
+&lt;div class="eq key" id="eq-es-update"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{\theta_{t+1} = \theta_t + \frac{\alpha}{N} \sum_{i=1}^{N} Z_{t,i}\, \epsilon_{t,i}}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(1)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Here \(\theta_t\) is the current source model, \(\epsilon_{t,i} \sim \mathcal{N}(0, I)\) is the noise that defined the &lt;span class="nw"&gt;\(i\)-th&lt;/span&gt; served perturbation &lt;span class="nw"&gt;(\(\theta_{t,i} = \theta_t + \sigma\epsilon_{t,i}\)),&lt;/span&gt; \(Z_{t,i}\) is that perturbation's reward z-scored across the population of &lt;span class="nw"&gt;\(N\),&lt;/span&gt; and \(\alpha\) is the effective learning rate.&lt;/p&gt;
+&lt;blockquote class="pull"&gt;&lt;p&gt;If a learning recipe as simple as above can improve models reliably, we believe it would be a complete waste to &lt;span class="ul"&gt;not&lt;/span&gt; do &lt;em&gt;population serving.&lt;/em&gt;&lt;/p&gt;&lt;/blockquote&gt;
+&lt;p&gt;In the coming sections, we show that models can be improved through ES under the population serving paradigm without perfect verifiers and with minimal forgetting.&lt;/p&gt;
+&lt;/section&gt;
+&lt;section class="sec" id="sec-data-streams" data-label="sec:data-streams" data-num="2"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;2&lt;/span&gt;Learning Under Deployment Conditions: Heterogeneous Data and Sampled Decoding&lt;/h2&gt;
+&lt;figure class="fig single wide" data-label="fig:regimes" id="fig-regimes"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/fig_regimes_bots.svg" width="675" height="393" alt="Three data regimes over three time steps, t = 1, 2, 3, with three perturbed copies of the model. Fixed: the same query Q1 goes to every copy at every step, N times T passes per query. Fresh: a new query at each step goes to every copy, N passes per query. Heterogeneous: each of the queries Q1 to Q9 goes to exactly one copy, 1 pass per query" loading="lazy" /&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 2.&lt;/span&gt; &lt;strong&gt;Three data regimes for ES.&lt;/strong&gt; &lt;em&gt;Fixed&lt;/em&gt; sends the same query to every served perturbation in every iteration, as in prior ES work; &lt;em&gt;Fresh&lt;/em&gt; sends a new query in every iteration, but still to every served perturbation; &lt;em&gt;Heterogeneous&lt;/em&gt; sends each new query to exactly one served perturbation. Only the last matches deployment, where a query is answered exactly once, rather than \(N \times T\) times (Fixed) or \(N\) times (Fresh), for \(N\) perturbations and \(T\) iterations.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;ES is usually run under conditions that are very different from deployment. Figure &lt;a class="xref figref" href="#fig-regimes"&gt;2&lt;/a&gt; shows this through three data regimes: &lt;em&gt;fixed&lt;/em&gt;, &lt;em&gt;fresh&lt;/em&gt;, and &lt;em&gt;heterogeneous&lt;/em&gt;. In the &lt;em&gt;fixed&lt;/em&gt; regime, every perturbation is scored on the same queries, and those queries are reused in every iteration, as in the experiments of &lt;a class="cite" href="#ref-qiu2026es" data-key="qiu2026es"&gt;Qiu et al. (2026)&lt;/a&gt; and their follow-ups. In the &lt;em&gt;fresh&lt;/em&gt; regime, queries are no longer reused across iterations, but every query is still sent to all perturbations. Using either regime to learn during deployment would mean sending every user query to all \(N\) perturbations, so each query would need multiple inference calls, which is impractical. To learn during deployment, each user query can be answered only once, by any one of the served perturbations. We call this the &lt;em&gt;heterogeneous&lt;/em&gt; regime: no query is ever repeated, either across perturbations or across iterations. Additionally, responses during ES based fine-tuning are usually decoded greedily, which is also not something that happens during inference.&lt;/p&gt;
+&lt;p&gt;Heterogeneous data streams that will be encountered during inference, along with sampling-based decoding, add &lt;em&gt;data&lt;/em&gt; and &lt;em&gt;sampling&lt;/em&gt; luck terms to the ES update due to the chance associated with getting an easy or difficult stream of queries for one perturbation, as well as the variance associated with solving them correctly for one perturbation due to sampling while not for others. The update equation under this condition is shown below:&lt;/p&gt;
+&lt;div class="eq" id="eq-heterogeneous-es-update"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\Delta\theta_t
+\approx
+\underbrace{
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\overline{\nabla f}_t
+}_{\text{average-gradient signal}}
++
+\underbrace{
+\frac{\alpha}{Ns_t}
+\sum_{i=1}^{N}
+\delta_{t,i}
+\left(\epsilon_{t,i}-\bar\epsilon_t\right)
+}_{\text{data luck}}
++
+\underbrace{
+\frac{\alpha}{Ns_t}
+\sum_{i=1}^{N}
+\nu_{t,i}
+\left(\epsilon_{t,i}-\bar\epsilon_t\right)
+}_{\text{sampling luck}}
++
+\zeta_t,&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(2)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;The above equation shows that the update \(\Delta \theta_t\) is approximately equal to the average gradient signal and some additional noise terms due to data and sampling luck. A detailed derivation and explanation of each of the terms in the above equation can be found in the appendix. This raises a direct empirical question&amp;#8288;&amp;mdash;&lt;strong&gt;can ES still learn effectively under heterogeneous data streams?&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;&lt;span class="runin"&gt;Datasets:&lt;/span&gt; To avoid confounding the effect of heterogeneous data streams with evaluator errors, we first focus on verifiable settings with perfect evaluators, leaving the effects of imperfect evaluation to the next section. Studying heterogeneous data streams requires a large number of distinct samples, since no sample can be shared across perturbations or repeated across iterations. We therefore use synthetic datasets, allowing us to scale to millions of data samples without introducing evaluator errors. We use two tasks: &lt;em&gt;Countdown&lt;/em&gt; (&lt;a class="cite" href="#ref-qiu2026es" data-key="qiu2026es"&gt;Qiu et al., 2026&lt;/a&gt;), where the model is given a few numbers and a target, and must combine the numbers using basic arithmetic operations &lt;span class="nw"&gt;(\(+\),&lt;/span&gt; &lt;span class="nw"&gt;\(-\),&lt;/span&gt; &lt;span class="nw"&gt;\(\times\),&lt;/span&gt; &lt;span class="nw"&gt;\(\div\))&lt;/span&gt; into an expression that equals the target, and &lt;em&gt;Agentic Sudoku&lt;/em&gt; (&lt;a class="cite" href="#ref-zheng2026agentic" data-key="zheng2026agentic"&gt;Zheng et al., 2026&lt;/a&gt;), where the model interacts with an environment over multiple turns to solve a Sudoku puzzle. These tasks allow us to study whether ES can learn under heterogeneous data streams in both single-response generation and multi-turn agentic settings.&lt;/p&gt;
+&lt;figure class="fig grid-2 medium" data-label="fig:main-results" id="fig-main-results"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:main-countdown" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/countdown_llama31_8b.svg" width="461" height="310" alt="Countdown learning curves for Llama-3.1-8B-Instruct under the Fixed (ES), Fresh, Hetero and Deployment data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Countdown, Llama-3.1-8B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:main-sudoku" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/sudoku_q35_9b.svg" width="461" height="310" alt="Agentic Sudoku learning curves for Qwen3.5-9B under the four data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Agentic Sudoku, Qwen3.5-9B&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 3.&lt;/span&gt; &lt;strong&gt;Population serving learns under deployment conditions.&lt;/strong&gt; Held-out score over ES iterations on two tasks of increasing realism: Countdown (single-turn arithmetic) and Agentic Sudoku (a multi-turn environment with a binary reward for a fully solved grid). Each curve is one data regime: &lt;em&gt;Fixed&lt;/em&gt; reuses the same batch every iteration, as in prior ES work; &lt;em&gt;Fresh&lt;/em&gt; draws a new batch each iteration shared by all perturbations; &lt;em&gt;Hetero&lt;/em&gt; gives every perturbation its own batch; and &lt;em&gt;Deployment&lt;/em&gt; is the heterogeneous data stream with sampling based decoding&amp;#8288;&amp;mdash;the setting a deployed population actually runs in.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;&lt;span class="runin"&gt;Results.&lt;/span&gt; We follow the experimental setup of &lt;a class="cite" href="#ref-qiu2026es" data-key="qiu2026es"&gt;Qiu et al. (2026)&lt;/a&gt;, where every update creates 30 perturbations of the weights, and each perturbation is scored on 200 problems. The only thing we change is the source of data streams as described previously. The results can be seen in Figure &lt;a class="xref figref" href="#fig-main-results"&gt;3&lt;/a&gt;. &lt;strong&gt;We see that every model learns in every setting, including the heterogeneous data streams setting with sampling based decoding.&lt;/strong&gt; For Countdown, under deployment settings (heterogeneous data streams with sampling), Llama-3.1 climbs from 0.10 to 0.58 on 2,000 held-out problems it never trains on. Giving each perturbation its own data barely hurts, although this changes from model to model (appendix). Therefore, data and sampling luck change the final scores by only a few points for most models (appendix), which is small compared to how much the models learn. It is also the same story with multi-turn agentic Sudoku tasks as shown in Figure &lt;a class="xref figref" href="#fig-main-results"&gt;3b&lt;/a&gt;.&lt;/p&gt;
+&lt;h3 id="sec-bigbench" data-label="sec-bigbench" data-num="2.1"&gt;&lt;span class="secnum"&gt;2.1&lt;/span&gt;Massive Multi-Task Learning with 78 Tasks at Once&lt;/h3&gt;
+&lt;figure class="fig single" data-label="fig:main-bigbench" id="fig-main-bigbench"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/bigbench_olmo2_7b.svg" width="461" height="310" alt="BIG-Bench dev score for OLMo-2-7B-Instruct, Hetero versus Deployment" loading="lazy" /&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 4.&lt;/span&gt; &lt;strong&gt;Massive multi-task learning on BIG-Bench.&lt;/strong&gt; Held-out score over ES iterations for OLMo-2-7B-Instruct, one model trained on 78 tasks at once, under the two heterogeneous data streams: &lt;em&gt;Hetero&lt;/em&gt; gives every perturbation its own batch, and &lt;em&gt;Deployment&lt;/em&gt; is the heterogeneous data stream with sampling based decoding.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;Countdown and Sudoku are clean, verifiable and synthetic tasks. However, real traffic is messier. A deployed model fields requests about everything at once, and different requests call for different ways of judging an answer. So we push ES into a massively multitask setting built from BIG-Bench (&lt;a class="cite" href="#ref-srivastava2022beyond" data-key="srivastava2022beyond"&gt;Srivastava et al., 2022&lt;/a&gt;): a single model trained on 78 tasks simultaneously, spanning ten categories, from logic puzzles, arithmetic and code generation to multilingual question answering and social reasoning. The training pool holds 396,338 examples, and the tasks are far from uniform: the smallest has 205 training examples and the largest 43,735. They are scored in different ways too: 70 tasks by exact match, where an answer is simply right or wrong, and 8 open-ended generation tasks by chrF, which gives partial credit for how closely the output matches the reference. We keep the objective deliberately simple, a perturbation's reward is just the sum of its scores over its 200 examples, with no per-task weighting, so each task counts in proportion to how often it shows up. We specifically focus on the two heterogeneous data streams, with and without sampling, for this experiment.&lt;/p&gt;
+&lt;p&gt;The results can be seen in Figure &lt;a class="xref figref" href="#fig-main-bigbench"&gt;4&lt;/a&gt;. We find that ES learns in this massive and messy multi-task setting with non-uniform task distributions evaluated with widely different metrics. The task category-wise numbers for BIG-Bench can be found in the appendix.&lt;/p&gt;
+&lt;div class="takeaway takeaway-plain"&gt;&lt;div class="takeaway-body"&gt;
+&lt;p&gt;&lt;strong&gt;Unlike GRPO, ES learns with a group size of 1.&lt;/strong&gt;&lt;/p&gt;
+&lt;p&gt;In deployment, every query gets exactly one rollout. Even if we allow gradient-based learning during deployment, GRPO still cannot learn during deployment without parallel rollouts of the same prompt. Our results in this section are striking because they show that ES learns even with a group size of 1, despite the added data luck and sampling luck terms in every update.&lt;/p&gt;
+&lt;/div&gt;&lt;/div&gt;
+&lt;/section&gt;
+&lt;section class="sec" id="sec-verifiers" data-label="sec-verifiers" data-num="3"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;3&lt;/span&gt;Learning With Imperfect Verifiers&lt;/h2&gt;
+&lt;p&gt;We expect that learning during inference from deployment traffic will mean learning from rewards that come from reward models, LLM judges, unit tests or user feedback, and each of them can be wrong in different ways. This raises an important research question&amp;#8288;&amp;mdash;&lt;em&gt;how well ES learns with noisy evaluators&lt;/em&gt;. Eventually, we also expect judge errors to get spotted, through audits or user complaints, and then patched, which brings an important and practical follow-up&amp;#8288;&amp;mdash;&lt;em&gt;whether the lost performance is recovered once a verifier error is spotted and fixed&lt;/em&gt;. Answering both questions is important to assess the practicality of learning during inference. We simulate a few possible judge errors using the Countdown dataset with Qwen2.5-7B-Instruct under the heterogeneous data stream.&lt;/p&gt;
+&lt;p&gt;&lt;span class="runin"&gt;Modeling judge errors.&lt;/span&gt; A Countdown answer earns one of three rewards: 0 if it cannot be read, 0.1 if it is well formatted but wrong, and 1.1 if it is correct (&lt;a class="cite" href="#ref-qiu2026es" data-key="qiu2026es"&gt;Qiu et al., 2026&lt;/a&gt;). We model three ways a judge can fail. First, we have a &lt;em&gt;random-error judge&lt;/em&gt;, which gets each verdict wrong with probability &lt;span class="nw"&gt;\(p\),&lt;/span&gt; replacing the true reward with one of the other two at random. Second, a &lt;em&gt;reward-biased judge&lt;/em&gt;, which is a stingy reward model which always returns a 0 reward regardless of the answer with probability &lt;span class="nw"&gt;\(p\).&lt;/span&gt; Third, an &lt;em&gt;input-biased judge&lt;/em&gt;, that has a blind spot on every problem whose target lies between 60 and 80, about a fifth of all problems. It consistently swaps the rewards of right and wrong answers. These three errors span the basic ways any label or reward can be corrupted&amp;#8288;&amp;mdash;completely at random, in a direction that depends on the true reward, or an error tied to the data sample respectively.&lt;/p&gt;
+&lt;figure class="fig grid-2 medium" data-label="fig:judge-errors" id="fig-judge-errors"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:judge-error-rate" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_error_rate.svg" width="461" height="310" alt="Final dev score against the corruption rate p for the random-error and reward-biased judges" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Random-Error and Reward-Biased Judges&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:judge-region" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_region.svg" width="461" height="310" alt="Final dev score with a clean versus input-biased judge, on targets 60 to 80 and on other targets" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Input-Biased Judge&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 5.&lt;/span&gt; &lt;strong&gt;What judge errors cost.&lt;/strong&gt; Qwen2.5-7B-Instruct on Countdown. (a) Final dev score for Random-Error and Reward-Biased Judges against the corruption rate \(p\) after training for 500 iterations. (b) Input-biased judge, scored on the corrupted targets (60&amp;ndash;80) and on all others.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;&lt;span class="runin"&gt;ES learns from noisy rewards, as long as there is a learning signal.&lt;/span&gt; Figure &lt;a class="xref figref" href="#fig-judge-errors"&gt;5&lt;/a&gt;(a) presents the final scores after training Qwen2.5-7B-Instruct on Countdown with respective judge errors for 500 iterations. We see that ES tolerates a surprising amount of judge error (learning curves for every judge are shown in Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-judge-curves"&gt;11&lt;/a&gt; in appendix). With half of all verdicts wrong &lt;span class="nw"&gt;(\(p = 0.5\))&lt;/span&gt; for the random-error judge (note that completely random signals happen at &lt;span class="nw"&gt;\(p = 2/3\)&lt;/span&gt; for this setting), the model still climbs from 0.36 to 0.58, keeping 72% of the gain it makes with a perfect judge (0.665). The performance for the untrained model is shown by a dotted horizontal line. The reward-biased judge is even easier to live with: zeroing 80% of all rewards still leaves 80% of the gain (0.60). Figure &lt;a class="xref figref" href="#fig-judge-errors"&gt;5&lt;/a&gt;(b) shows the results for the input-biased judge. Even though this judge is wrong on only a fifth of the problems, we see that the performance drops on all problems: by 0.058 on the problems where the judge is wrong and by 0.065 on the rest. This shows that judge errors on one part of the data also hurt the other parts.&lt;/p&gt;
+&lt;figure class="fig grid-3" data-label="fig:judge-fix" id="fig-judge-fix"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:judge-fix-random80" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_fix_random80.svg" width="461" height="310" alt="Dev score when an 80 percent random-error judge is fixed at iteration 150" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Random-Error, &lt;span class="nw"&gt;\(p = 80\%\)&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:judge-fix-random50" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_fix_random50.svg" width="461" height="310" alt="Dev score when a 50 percent random-error judge is fixed at iteration 150" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Random-Error, &lt;span class="nw"&gt;\(p = 50\%\)&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:judge-fix-valuebiased80" data-letter="c"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_fix_valuebiased80.svg" width="461" height="310" alt="Dev score when an 80 percent reward-biased judge is fixed at iteration 150" loading="lazy" /&gt;&lt;div class="sub"&gt;(c) Reward-Biased, &lt;span class="nw"&gt;\(p = 80\%\)&lt;/span&gt;&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 6.&lt;/span&gt; &lt;strong&gt;Recovering from judge errors.&lt;/strong&gt; Fixing the judge at iteration 150 (solid), compared with keeping the noisy judge (dashed) and a clean judge throughout (gray). In (c), the dashed run is an independent draw of the same judge.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;&lt;span class="runin"&gt;Fixing the judge recovers most of the loss.&lt;/span&gt; In practice, we expect the judge errors to eventually get spotted and then patched. An important question for continually learning systems is if the loss of performance is recoverable once the judge errors are spotted. To find out, we train with a noisy judge for 150 iterations and then switch to the clean one, with no rollback to an earlier checkpoint (Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-judge-fix"&gt;6&lt;/a&gt;). The hardest case is the 80% random-error judge, which prefers wrong answers and has dragged the model from 0.36 down to 0.14 by the time it is fixed. Over the next 150 iterations the model climbs back to 0.58, close to the 0.65 of a run that had a clean judge all along, while a run that keeps the faulty judge ends at 0.05. The milder judges recover too, ending at 0.60 (50% random errors) and 0.62 (80% zeroed rewards), within about 0.04 and 0.02 of the clean run. &lt;strong&gt;This shows that ES does not need a perfect verifier, only one that leans the right way on average, and most of the harm from a bad verifier is undone once it is fixed.&lt;/strong&gt;&lt;/p&gt;
+&lt;/section&gt;
+&lt;section class="sec" id="sec-forgetting" data-label="sec-forgetting" data-num="4"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;4&lt;/span&gt;Forgetting and How to Prevent It&lt;/h2&gt;
+&lt;p&gt;Forgetting has been a longstanding question in continual learning literature. Learning from live traffic only helps if the model does not lose what it already knew along the way. To check, we run every trained model through a fixed battery of general benchmarks: GSM8K for math word problems, MMLU for broad knowledge (a 2,000-question subset) and IFEval for instruction following. We then compare the scores against the model we started from.&lt;/p&gt;
+&lt;p&gt;&lt;span class="runin"&gt;Forgetting is real.&lt;/span&gt; Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-forgetting-overview"&gt;7&lt;/a&gt; shows the forgetting numbers for all model-task pairs presented in this work, where out of the 27 benchmark scores, we see forgetting in 26 of them. OLMo-2 and Qwen2.5-7B lose at most 4 points, Llama-3.1 and Gemma-3 lose up to 10 points on Countdown. Qwen3.5-4B, after 500 iterations of Sudoku, loses 19 points on GSM8K and 29 on IFEval. This phenomenon has also been observed in prior work (&lt;a class="cite" href="#ref-abdi2026forgetting" data-key="abdi2026forgetting"&gt;Abdi et al., 2026&lt;/a&gt;).&lt;/p&gt;
+&lt;figure class="fig grid-2 medium" data-label="fig:forgetting-overview" id="fig-forgetting-overview"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:forgetting-bars" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/forgetting_bars.svg" width="461" height="475" alt="Change from the base model on GSM8K, MMLU and IFEval for every Deployment run, grouped by Countdown, Sudoku and BIG-Bench" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) All Runs&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:forgetting-awd-summary" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/forgetting_awd_summary.svg" width="461" height="475" alt="Without versus with AWD after 300 iterations, one model per task: average change from the base model across GSM8K, MMLU and IFEval, and dev score" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Without vs. With AWD&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 7.&lt;/span&gt; &lt;strong&gt;Forgetting and how to prevent it.&lt;/strong&gt; (a) Forgetting across all heterogeneous data stream runs with sampling. (b) AWD on one model per task after 300 iterations: average change from the base model across GSM8K, MMLU and IFEval (top) and dev score (bottom).&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;p&gt;&lt;span class="runin"&gt;Anchored weight decay to the rescue.&lt;/span&gt; We use anchored weight decay (AWD) (&lt;a class="cite" href="#ref-schweighofer2026overcoming" data-key="schweighofer2026overcoming"&gt;Schweighofer et al., 2026&lt;/a&gt;) to mitigate forgetting during learning with ES. AWD keeps a copy of the starting weights and, after every ES update, pulls the current weights 0.5% of the way back toward them. The update itself is unchanged, and AWD needs no extra rollouts, data or reward calls. We test it on one model per task: Gemma-3-4B on Countdown, Qwen3.5-4B on Sudoku and Llama-3.1-8B on BIG-Bench. Each pair trains for 300 iterations on the same hardware, once with AWD and once without. &lt;em&gt;We see that AWD removes most of the forgetting&lt;/em&gt;, as shown in Figure &lt;a class="xref figref" href="#fig-forgetting-overview"&gt;7b&lt;/a&gt; (and Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-awd"&gt;12&lt;/a&gt; in appendix).&lt;/p&gt;
+&lt;p&gt;After 300 iterations, the average loss across the three benchmarks shrinks from 6.5 to 1.1 points on Countdown, from 9.1 to 2.1 on Sudoku and from 10.7 to 2.5 on BIG-Bench, and no single benchmark ends more than 3.5 points below the base model. This does not come at the cost of learning, as shown in Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-forgetting-overview"&gt;7b&lt;/a&gt; for every task. The dev score is unchanged on Countdown (0.648 without AWD, 0.654 with it) and slightly lower on Sudoku (0.567 without AWD, 0.533 with it), and neither difference is statistically significant at iteration 300. On BIG-Bench, AWD is actually better: on the trained tasks (0.476 without AWD, 0.493 with it) and on 70 tasks the model never trains on (0.651 without AWD, 0.689 with it, at iteration 300). Therefore, we see that AWD mitigates forgetting to a large extent.&lt;/p&gt;
+&lt;/section&gt;
+&lt;section class="sec" id="sec-conclusion" data-label="sec-conclusion" data-num="5"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;5&lt;/span&gt;Conclusion&lt;/h2&gt;
+&lt;p&gt;We show that continually learning entirely from inference compute is a possibility even today, and this learning can happen potentially for free if we are able to modify our inference process only slightly: instead of serving the exact same model weights to all users, we serve a population of perturbations of a common model that eventually get merged using zeroth-order gradient methods. We call this paradigm &lt;strong&gt;population serving&lt;/strong&gt;. When enabled, population serving will allow us to make use of the increasing amount of inference compute available in the world to improve our existing models. Moreover, this improvement happens in the real world, which is the ultimate environment in which a model can be trained. This way, every inference query also directly participates in improving the current version of the model. All this can happen without making inference more expensive, only if we are willing to serve a population of models instead of the exact same copy.&lt;/p&gt;
+&lt;/section&gt;
+&lt;section class="sec" id="sec-limitations" data-label="sec-limitations" data-num="6"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;6&lt;/span&gt;Limitations, Challenges and Future Work&lt;/h2&gt;
+&lt;p&gt;This blog presents a first proof-of-concept study for the paradigm of &lt;strong&gt;population serving&lt;/strong&gt;, where we enable gradient-free learning during inference by serving perturbations of the same base model. However, a lot more needs to be done. Below, we list down some limitations of our work that may serve as inspiration for future work in this domain.&lt;/p&gt;
+&lt;ul class="bullets"&gt;
+&lt;li&gt;Population quality and behavior: Serving perturbations of the same model needs guarantees on these populations being similar in capability to a single post-trained model. Our early results show this to be true. Watch out for future work on this.&lt;/li&gt;
+&lt;li&gt;Learning under real use: While we try to tackle this problem with large synthetic and multi-task datasets, the population serving setting needs to be evaluated in real user queries with reward heuristics.&lt;/li&gt;
+&lt;li&gt;Modeling judge errors: Learning during inference would require learning from different reward heuristics, each of which would be fallible in their own unique ways. Future work should explore errors with reward-heuristics with focus on stabilizing learning during inference.&lt;/li&gt;
+&lt;li&gt;Maintaining safety and alignment: Continually learning models pose new kinds of safety and alignment challenges. Immediate directions include adding safety classifiers as part of the fitness score assignment for each perturbation as well as internal auditing of merged models before re-serving after every learning iteration.&lt;/li&gt;
+&lt;li&gt;Infrastructure challenges: Serving perturbations of the same model may add additional infrastructure challenges which need to be solved, including challenges around quantized serving, prefix caching and effective routing and reward attribution.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+
+&lt;details class="post-refs" id="references"&gt;&lt;summary&gt;&lt;span class="post-refs__label"&gt;References&lt;/span&gt;&lt;span class="post-refs__count"&gt;6&lt;/span&gt;&lt;/summary&gt;
+&lt;ol class="reflist"&gt;
+&lt;li id="ref-abdi2026forgetting"&gt;&lt;span class="ref-au"&gt;Immanuel Abdi, Akshat Gupta, Micah Mok, Alex Lu, Nicholas Lee, and Gopala Anumanchipalli.&lt;/span&gt; &lt;span class="ref-ti"&gt;Evolutionary Strategies at Scale lead to Catastrophic Forgetting.&lt;/span&gt; &lt;em&gt;Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 2: Short Papers), pages 194–204, San Diego, California, United States. Association for Computational Linguistics&lt;/em&gt;, 2026. &lt;a class="ref-link" href="https://doi.org/10.18653/v1/2026.acl-short.18" target="_blank" rel="noopener"&gt;doi.org/10.18653/v1/2026.acl-short.18&lt;/a&gt;&lt;/li&gt;
+&lt;li id="ref-qiu2026es"&gt;&lt;span class="ref-au"&gt;Xin Qiu, Yulu Gan, Conor F. Hayes, Qiyao Liang, Yinggan Xu, Roberto Dailey, Elliot Meyerson, Babak Hodjat, and Risto Miikkulainen.&lt;/span&gt; &lt;span class="ref-ti"&gt;Evolution Strategies at Scale: LLM Fine-Tuning Beyond Reinforcement Learning.&lt;/span&gt; &lt;em&gt;Proceedings of the 43rd International Conference on Machine Learning&lt;/em&gt;, 2026. arXiv:2509.24372. &lt;a class="ref-link" href="https://arxiv.org/abs/2509.24372" target="_blank" rel="noopener"&gt;arxiv.org/abs/2509.24372&lt;/a&gt;&lt;/li&gt;
+&lt;li id="ref-salimans2017es"&gt;&lt;span class="ref-au"&gt;Tim Salimans, Jonathan Ho, Xi Chen, Szymon Sidor, and Ilya Sutskever.&lt;/span&gt; &lt;span class="ref-ti"&gt;Evolution Strategies as a Scalable Alternative to Reinforcement Learning.&lt;/span&gt; 2017. arXiv:1703.03864. &lt;a class="ref-link" href="https://arxiv.org/abs/1703.03864" target="_blank" rel="noopener"&gt;arxiv.org/abs/1703.03864&lt;/a&gt;&lt;/li&gt;
+&lt;li id="ref-schweighofer2026overcoming"&gt;&lt;span class="ref-au"&gt;Kajetan Schweighofer, Conor F. Hayes, Roberto Dailey, Risto Miikkulainen, and Xin Qiu.&lt;/span&gt; &lt;span class="ref-ti"&gt;Overcoming Forgetting in LLM Fine-Tuning with Evolution Strategies.&lt;/span&gt; arXiv preprint arXiv:2605.30148, 2026. &lt;a class="ref-link" href="https://arxiv.org/abs/2605.30148" target="_blank" rel="noopener"&gt;arxiv.org/abs/2605.30148&lt;/a&gt;&lt;/li&gt;
+&lt;li id="ref-srivastava2022beyond"&gt;&lt;span class="ref-au"&gt;Aarohi Srivastava, Abhinav Rastogi, Abhishek Rao, Abu Awal Md Shoeb, Abubakar Abid, Adam Fisch, Adam R. Brown, Adam Santoro, Aditya Gupta, Adrià Garriga-Alonso, and others.&lt;/span&gt; &lt;span class="ref-ti"&gt;Beyond the imitation game: Quantifying and extrapolating the capabilities of language models.&lt;/span&gt; arXiv preprint arXiv:2206.04615, 2022. &lt;a class="ref-link" href="https://arxiv.org/abs/2206.04615" target="_blank" rel="noopener"&gt;arxiv.org/abs/2206.04615&lt;/a&gt;&lt;/li&gt;
+&lt;li id="ref-zheng2026agentic"&gt;&lt;span class="ref-au"&gt;Zhi Zheng, Rongsheng Chen, Yunpeng Ba, Zhenkun Wang, Yee Whye Teh, and Wee Sun Lee.&lt;/span&gt; &lt;span class="ref-ti"&gt;Agentic ESOpt: Fine-Tuning Long-Horizon LLM Agents with Minimal GPU Requirements.&lt;/span&gt; arXiv preprint arXiv:2608.17310, 2026. &lt;a class="ref-link" href="https://arxiv.org/abs/2608.17310" target="_blank" rel="noopener"&gt;arxiv.org/abs/2608.17310&lt;/a&gt;&lt;/li&gt;
+&lt;/ol&gt;
+&lt;/details&gt;
+&lt;div class="appendix-divider" id="appendix"&gt;&lt;span&gt;Appendix&lt;/span&gt;&lt;/div&gt;
+&lt;section class="sec appx" id="app-es-data-streams" data-label="app:es-data-streams" data-num="A"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;A&lt;/span&gt;Detailed Derivation of ES under Data Streams&lt;/h2&gt;
+&lt;p&gt;In this appendix, we provide the full first-order derivations for the fixed, fresh, and heterogeneous data regimes introduced in the main text. Throughout, perturbations are sampled independently as \(\epsilon_{t,i}\sim\mathcal{N}(0,I)\) and resampled at every iteration. We retain terms up to first order in the perturbation scale &lt;span class="nw"&gt;\(\sigma\),&lt;/span&gt; writing higher-order terms as &lt;span class="nw"&gt;\(\mathcal{O}(\sigma^2)\).&lt;/span&gt;&lt;/p&gt;
+&lt;details class="appx-sub" id="app-fixed-data" data-label="app:fixed-data" data-num="A.1"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;A.1&lt;/span&gt;Fixed-Data Regime&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;In the fixed-data regime, every perturbation is evaluated on the same batch \(B\) at every iteration. Under greedy decoding, the reward of perturbation \(i\) at iteration \(t\) is&lt;/p&gt;
+&lt;div class="eq" id="eq-3"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}
+=
+f_B(\theta_t+\sigma\epsilon_{t,i}).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(3)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Taking a first-order Taylor expansion around &lt;span class="nw"&gt;\(\theta_t\),&lt;/span&gt;&lt;/p&gt;
+&lt;div class="eq" id="eq-4"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}
+=
+f_B(\theta_t)
++
+\sigma\epsilon_{t,i}^{\top}\nabla f_B(\theta_t)
++
+\mathcal{O}(\sigma^2).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(4)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Averaging over the population gives&lt;/p&gt;
+&lt;div class="eq" id="eq-5"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\begin{aligned}
+\bar R_t
+&amp;=
+\frac{1}{N}\sum_{i=1}^{N}R_{t,i} \\
+&amp;\approx
+\frac{1}{N}\sum_{i=1}^{N}
+\left[
+f_B(\theta_t)
++
+\sigma\epsilon_{t,i}^{\top}\nabla f_B(\theta_t)
+\right] \\
+&amp;=
+f_B(\theta_t)
++
+\sigma
+\left(
+\frac{1}{N}\sum_{i=1}^{N}\epsilon_{t,i}
+\right)^{\top}
+\nabla f_B(\theta_t) \\
+&amp;=
+f_B(\theta_t)
++
+\sigma\bar\epsilon_t^{\top}\nabla f_B(\theta_t),
+\end{aligned}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(5)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;where&lt;/p&gt;
+&lt;div class="eq" id="eq-6"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\bar\epsilon_t
+\equiv
+\frac{1}{N}\sum_{i=1}^{N}\epsilon_{t,i}.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(6)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Subtracting the population mean therefore gives&lt;/p&gt;
+&lt;div class="eq" id="eq-7"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}-\bar R_t
+\approx
+\sigma
+(\epsilon_{t,i}-\bar\epsilon_t)^{\top}
+\nabla f_B(\theta_t).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(7)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Substituting this into the ES update gives&lt;/p&gt;
+&lt;div class="eq" id="eq-8"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\begin{aligned}
+\Delta\theta_t
+&amp;\equiv
+\theta_{t+1}-\theta_t \\
+&amp;\approx
+\frac{\alpha\sigma}{Ns_t}
+\sum_{i=1}^{N}
+\epsilon_{t,i}
+(\epsilon_{t,i}-\bar\epsilon_t)^{\top}
+\nabla f_B(\theta_t).
+\end{aligned}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(8)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;The sum can be rewritten as&lt;/p&gt;
+&lt;div class="eq" id="eq-9"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\begin{aligned}
+\sum_{i=1}^{N}
+\epsilon_{t,i}
+(\epsilon_{t,i}-\bar\epsilon_t)^\top
+&amp;=
+\sum_{i=1}^{N}
+\left[
+(\epsilon_{t,i}-\bar\epsilon_t)+\bar\epsilon_t
+\right]
+(\epsilon_{t,i}-\bar\epsilon_t)^\top \\
+&amp;=
+\sum_{i=1}^{N}
+(\epsilon_{t,i}-\bar\epsilon_t)
+(\epsilon_{t,i}-\bar\epsilon_t)^\top,
+\end{aligned}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(9)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;because &lt;span class="nw"&gt;\(\sum_i(\epsilon_{t,i}-\bar\epsilon_t)=0\).&lt;/span&gt; Defining the empirical perturbation covariance&lt;/p&gt;
+&lt;div class="eq" id="eq-10"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\Sigma_{\epsilon,t}
+\equiv
+\frac{1}{N}
+\sum_{i=1}^{N}
+(\epsilon_{t,i}-\bar\epsilon_t)
+(\epsilon_{t,i}-\bar\epsilon_t)^\top,&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(10)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;the one-step update becomes&lt;/p&gt;
+&lt;div class="eq" id="eq-app-fixed-update"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{
+\Delta\theta_t
+\approx
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\nabla f_B(\theta_t).
+}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(11)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;For i.i.d. isotropic Gaussian perturbations,&lt;/p&gt;
+&lt;div class="eq" id="eq-12"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\mathbb{E}[\Sigma_{\epsilon,t}]
+=
+\left(1-\frac{1}{N}\right)I,&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(12)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;and \(\Sigma_{\epsilon,t}\rightarrow I\) as the population size grows. For finite &lt;span class="nw"&gt;\(N\),&lt;/span&gt; however, the empirical covariance differs from the identity; in particular, when &lt;span class="nw"&gt;\(N\ll d\),&lt;/span&gt; it has rank at most &lt;span class="nw"&gt;\(N-1\).&lt;/span&gt; Thus, even in the fixed-data regime, an individual ES update is a finite-population estimate of the gradient direction.&lt;/p&gt;
+&lt;p&gt;Reward normalization also determines the magnitude of the update. Under the same first-order approximation,&lt;/p&gt;
+&lt;div class="eq" id="eq-13"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\begin{aligned}
+s_t^2
+&amp;=
+\frac{1}{N}\sum_{i=1}^{N}
+(R_{t,i}-\bar R_t)^2 \\
+&amp;\approx
+\sigma^2
+\nabla f_B(\theta_t)^\top
+\Sigma_{\epsilon,t}
+\nabla f_B(\theta_t).
+\end{aligned}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(13)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Consequently,&lt;/p&gt;
+&lt;div class="eq" id="eq-14"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\Delta\theta_t
+\approx
+\alpha
+\frac{
+\Sigma_{\epsilon,t}\nabla f_B(\theta_t)
+}{
+\sqrt{
+\nabla f_B(\theta_t)^\top
+\Sigma_{\epsilon,t}
+\nabla f_B(\theta_t)
+}
+}.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(14)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;As \(N\rightarrow\infty\) and &lt;span class="nw"&gt;\(\Sigma_{\epsilon,t}\rightarrow I\),&lt;/span&gt;&lt;/p&gt;
+&lt;div class="eq" id="eq-15"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\Delta\theta_t
+\longrightarrow
+\alpha
+\frac{
+\nabla f_B(\theta_t)
+}{
+\|\nabla f_B(\theta_t)\|
+}.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(15)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Thus, under the first-order approximation, z-score-normalized fixed-data ES approaches normalized gradient ascent as the population grows.&lt;/p&gt;
+&lt;p&gt;Across \(T\) iterations, the cumulative parameter change is&lt;/p&gt;
+&lt;div class="eq" id="eq-app-fixed-cumulative"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{
+\theta_T-\theta_0
+\approx
+\sum_{t=0}^{T-1}
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\nabla f_B(\theta_t).
+}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(16)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Although the same batch \(B\) is reused at every iteration, the gradient cannot be taken outside the summation because it is evaluated at the evolving parameters &lt;span class="nw"&gt;\(\theta_t\).&lt;/span&gt;&lt;/p&gt;
+&lt;/details&gt;
+&lt;details class="appx-sub" id="app-fresh-data" data-label="app:fresh-data" data-num="A.2"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;A.2&lt;/span&gt;Fresh-Data Regime&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;In the fresh-data regime, all perturbations share the same batch within an iteration, but a new batch is used at every iteration:&lt;/p&gt;
+&lt;div class="eq" id="eq-17"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;B_{t,i}=B_t
+\qquad \forall i.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(17)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;For greedy decoding, perturbation \(i\) receives reward&lt;/p&gt;
+&lt;div class="eq" id="eq-18"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}
+=
+f_{B_t}(\theta_t+\sigma\epsilon_{t,i})
+\approx
+f_{B_t}(\theta_t)
++
+\sigma\epsilon_{t,i}^{\top}
+\nabla f_{B_t}(\theta_t)
++
+\mathcal{O}(\sigma^2).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(18)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Because the same \(B_t\) is shared by all perturbations within iteration &lt;span class="nw"&gt;\(t\),&lt;/span&gt; the population mean has exactly the same structure as in the fixed regime,&lt;/p&gt;
+&lt;div class="eq" id="eq-19"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\bar R_t
+\approx
+f_{B_t}(\theta_t)
++
+\sigma\bar\epsilon_t^\top
+\nabla f_{B_t}(\theta_t),&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(19)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;so that&lt;/p&gt;
+&lt;div class="eq" id="eq-20"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}-\bar R_t
+\approx
+\sigma
+(\epsilon_{t,i}-\bar\epsilon_t)^\top
+\nabla f_{B_t}(\theta_t).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(20)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;The one-step update is therefore&lt;/p&gt;
+&lt;div class="eq" id="eq-app-fresh-update"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{
+\Delta\theta_t
+\approx
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\nabla f_{B_t}(\theta_t).
+}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(21)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Thus, the fixed and fresh regimes are identical in form within a single iteration. The distinction appears across iterations: fixed-data ES repeatedly optimizes the same empirical reward function &lt;span class="nw"&gt;\(f_B\),&lt;/span&gt; whereas fresh-data ES follows the gradients of newly sampled batches.&lt;/p&gt;
+&lt;p&gt;Summing over \(T\) iterations,&lt;/p&gt;
+&lt;div class="eq" id="eq-app-fresh-cumulative"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{
+\theta_T-\theta_0
+\approx
+\sum_{t=0}^{T-1}
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\nabla f_{B_t}(\theta_t).
+}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(22)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;If \(B_t\) is independently sampled from a deployment distribution &lt;span class="nw"&gt;\(\mathcal{D}\),&lt;/span&gt; define&lt;/p&gt;
+&lt;div class="eq" id="eq-23"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;F(\theta)
+\equiv
+\mathbb{E}_{B\sim\mathcal{D}}
+\left[f_B(\theta)\right].&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(23)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Under the usual regularity conditions,&lt;/p&gt;
+&lt;div class="eq" id="eq-24"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\mathbb{E}_{B_t}
+\left[
+\nabla f_{B_t}(\theta)
+\right]
+=
+\nabla F(\theta).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(24)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Fresh-data ES is therefore analogous to minibatch stochastic gradient ascent: each iteration uses a fresh stochastic estimate of the population reward gradient, but the direction is estimated through ES perturbations rather than backpropagation and is additionally affected by reward normalization.&lt;/p&gt;
+&lt;p&gt;This distinction makes the fresh regime a useful control. Moving from fixed to fresh removes data reuse across iterations while preserving shared evaluation within each population. Moving from fresh to heterogeneous evaluation additionally removes shared data across perturbations.&lt;/p&gt;
+&lt;p&gt;If stochastic rather than greedy decoding is used in the fresh regime, sampling variation introduces an additional sampling-noise term, but there is still no data-luck term within an iteration because all perturbations share the same batch.&lt;/p&gt;
+&lt;/details&gt;
+&lt;details class="appx-sub" id="app-heterogeneous-data" data-label="app:heterogeneous-data" data-num="A.3"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;A.3&lt;/span&gt;Heterogeneous-Data Regime&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;In the heterogeneous regime, each perturbation receives its own batch &lt;span class="nw"&gt;\(B_{t,i}\).&lt;/span&gt; We additionally allow stochastic decoding. Let \(f_{B_{t,i}}(\theta)\) denote the expected reward on batch &lt;span class="nw"&gt;\(B_{t,i}\),&lt;/span&gt; and let \(\eta_{t,i}\) denote the deviation of the realized reward from this expectation due to stochastic generation. By construction,&lt;/p&gt;
+&lt;div class="eq" id="eq-25"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\mathbb{E}
+\left[
+\eta_{t,i}
+\mid
+B_{t,i},\epsilon_{t,i},\theta_t
+\right]
+=
+0.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(25)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Setting &lt;span class="nw"&gt;\(\eta_{t,i}=0\)&lt;/span&gt; recovers the heterogeneous-data regime with greedy decoding.&lt;/p&gt;
+&lt;p&gt;The realized reward is&lt;/p&gt;
+&lt;div class="eq" id="eq-26"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}
+=
+f_{B_{t,i}}(\theta_t+\sigma\epsilon_{t,i})
++
+\eta_{t,i}.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(26)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;A first-order Taylor expansion gives&lt;/p&gt;
+&lt;div class="eq" id="eq-app-heterogeneous-reward"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}
+\approx
+f_{B_{t,i}}(\theta_t)
++
+\eta_{t,i}
++
+\sigma\epsilon_{t,i}^{\top}
+\nabla f_{B_{t,i}}(\theta_t)
++
+\mathcal{O}(\sigma^2).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(27)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;The population mean is&lt;/p&gt;
+&lt;div class="eq" id="eq-app-heterogeneous-mean"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\bar R_t
+\approx
+\frac{1}{N}\sum_{j=1}^{N}
+f_{B_{t,j}}(\theta_t)
++
+\bar\eta_t
++
+\frac{\sigma}{N}
+\sum_{j=1}^{N}
+\epsilon_{t,j}^{\top}
+\nabla f_{B_{t,j}}(\theta_t),&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(28)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;where&lt;/p&gt;
+&lt;div class="eq" id="eq-29"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\bar\eta_t
+\equiv
+\frac{1}{N}\sum_{j=1}^{N}\eta_{t,j}.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(29)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Unlike in the fixed and fresh regimes, neither the unperturbed reward nor its gradient is shared across the entire population. Subtracting the population mean gives&lt;/p&gt;
+&lt;div class="eq" id="eq-app-heterogeneous-centered"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\begin{aligned}
+R_{t,i}-\bar R_t
+\approx\;&amp;
+\underbrace{
+f_{B_{t,i}}(\theta_t)
+-
+\frac{1}{N}\sum_{j=1}^{N}
+f_{B_{t,j}}(\theta_t)
+}_{\delta_{t,i}}
++
+\underbrace{
+\eta_{t,i}-\bar\eta_t
+}_{\nu_{t,i}}
+\\
+&amp;+
+\sigma
+\left[
+\epsilon_{t,i}^{\top}
+\nabla f_{B_{t,i}}(\theta_t)
+-
+\frac{1}{N}\sum_{j=1}^{N}
+\epsilon_{t,j}^{\top}
+\nabla f_{B_{t,j}}(\theta_t)
+\right].
+\end{aligned}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(30)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;We define&lt;/p&gt;
+&lt;div class="eq" id="eq-31"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\delta_{t,i}
+\equiv
+f_{B_{t,i}}(\theta_t)
+-
+\frac{1}{N}\sum_{j=1}^{N}
+f_{B_{t,j}}(\theta_t)&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(31)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;as the &lt;em&gt;data luck&lt;/em&gt; of perturbation &lt;span class="nw"&gt;\(i\).&lt;/span&gt; It captures whether that perturbation happens to receive a batch on which the current unperturbed model performs better or worse than on the batches received by the rest of the population.&lt;/p&gt;
+&lt;p&gt;Similarly,&lt;/p&gt;
+&lt;div class="eq" id="eq-32"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\nu_{t,i}
+\equiv
+\eta_{t,i}-\bar\eta_t&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(32)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;is its &lt;em&gt;sampling luck&lt;/em&gt;, capturing whether stochastic generation happens to produce a more or less favorable realized reward than the population average.&lt;/p&gt;
+&lt;p&gt;Both quantities are centered:&lt;/p&gt;
+&lt;div class="eq" id="eq-33"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\sum_{i=1}^{N}\delta_{t,i}
+=
+\sum_{i=1}^{N}\nu_{t,i}
+=
+0.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(33)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;This centering explains why the corresponding update depends on perturbation directions relative to the population mean. More generally, for any centered scalar weights \(w_{t,i}\) satisfying &lt;span class="nw"&gt;\(\sum_i w_{t,i}=0\),&lt;/span&gt;&lt;/p&gt;
+&lt;div class="eq" id="eq-34"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\sum_{i=1}^{N}
+w_{t,i}\epsilon_{t,i}
+=
+\sum_{i=1}^{N}
+w_{t,i}
+(\epsilon_{t,i}-\bar\epsilon_t).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(34)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Thus, ES associates relative reward advantages with relative perturbation directions.&lt;/p&gt;
+&lt;p&gt;We next separate the perturbation-dependent reward term into an average-gradient signal and a residual. Define&lt;/p&gt;
+&lt;div class="eq" id="eq-35"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\overline{\nabla f}_t
+\equiv
+\frac{1}{N}
+\sum_{i=1}^{N}
+\nabla f_{B_{t,i}}(\theta_t).&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(35)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Each batch-specific gradient can then be decomposed as&lt;/p&gt;
+&lt;div class="eq" id="eq-36"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\nabla f_{B_{t,i}}(\theta_t)
+=
+\overline{\nabla f}_t
++
+\left[
+\nabla f_{B_{t,i}}(\theta_t)
+-
+\overline{\nabla f}_t
+\right].&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(36)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Using this decomposition, the gradient-dependent portion of the ES update becomes&lt;/p&gt;
+&lt;div class="eq" id="eq-37"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\begin{aligned}
+&amp;
+\frac{\alpha\sigma}{Ns_t}
+\sum_{i=1}^{N}
+(\epsilon_{t,i}-\bar\epsilon_t)
+\epsilon_{t,i}^{\top}
+\nabla f_{B_{t,i}}(\theta_t)
+\\
+&amp;=
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\overline{\nabla f}_t
++
+\frac{\alpha\sigma}{Ns_t}
+\sum_{i=1}^{N}
+(\epsilon_{t,i}-\bar\epsilon_t)
+\epsilon_{t,i}^{\top}
+\left[
+\nabla f_{B_{t,i}}(\theta_t)
+-
+\overline{\nabla f}_t
+\right].
+\end{aligned}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(37)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;We denote the second term by&lt;/p&gt;
+&lt;div class="eq" id="eq-app-zeta"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\zeta_t
+\equiv
+\frac{\alpha\sigma}{Ns_t}
+\sum_{i=1}^{N}
+(\epsilon_{t,i}-\bar\epsilon_t)
+\epsilon_{t,i}^{\top}
+\left[
+\nabla f_{B_{t,i}}(\theta_t)
+-
+\overline{\nabla f}_t
+\right].&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(38)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;This residual captures the finite-population effect of the fact that heterogeneous batches can have different local reward gradients.&lt;/p&gt;
+&lt;p&gt;Combining the terms gives the one-step heterogeneous update,&lt;/p&gt;
+&lt;div class="eq" id="eq-app-heterogeneous-update"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{
+\Delta\theta_t
+\approx
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\overline{\nabla f}_t
++
+\frac{\alpha}{Ns_t}
+\sum_{i=1}^{N}
+(\delta_{t,i}+\nu_{t,i})
+(\epsilon_{t,i}-\bar\epsilon_t)
++
+\zeta_t.
+}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(39)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;The first term is the useful average-gradient signal. The second captures accidental correlations between data or sampling luck and the perturbation directions sampled in a finite population. The final term captures variation in the local gradients of the heterogeneous batches.&lt;/p&gt;
+&lt;p&gt;Under independent assignment of batches to perturbations, the numerator of the data-luck term has zero expectation over the sampled perturbations. Because \(\eta_{t,i}\) is defined as a conditionally mean-zero sampling deviation, the numerator of the sampling-luck term is likewise zero in expectation. Conditional on the batches, the numerator of the residual in Eq.&amp;nbsp;&lt;a class="xref eqref" href="#eq-app-zeta"&gt;38&lt;/a&gt; also has zero expectation over i.i.d. isotropic perturbations, since the batch-gradient deviations sum to zero.&lt;/p&gt;
+&lt;p&gt;These observations explain why heterogeneous evaluation need not introduce a systematic parameter-space direction: the additional terms arise from finite-population correlations between reward variation and random perturbation directions. However, Eq.&amp;nbsp;&lt;a class="xref eqref" href="#eq-app-heterogeneous-update"&gt;39&lt;/a&gt; uses z-score-normalized rewards, and \(s_t\) is itself a random quantity computed from the same rewards. The zero-mean statements above therefore apply directly to the corresponding unnormalized numerators; exact unbiasedness of the fully normalized estimator does not follow without additional assumptions. When \(s_t\) is treated as a common scalar or concentrates around its population value, the same directional interpretation applies.&lt;/p&gt;
+&lt;p&gt;Heterogeneity can also affect the update through the reward normalization itself. Define&lt;/p&gt;
+&lt;div class="eq" id="eq-40"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;a_{t,i}
+\equiv
+\epsilon_{t,i}^{\top}
+\nabla f_{B_{t,i}}(\theta_t),
+\qquad
+\bar a_t
+\equiv
+\frac{1}{N}\sum_{i=1}^{N}a_{t,i}.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(40)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;From Eq.&amp;nbsp;&lt;a class="xref eqref" href="#eq-app-heterogeneous-centered"&gt;30&lt;/a&gt;,&lt;/p&gt;
+&lt;div class="eq" id="eq-41"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;R_{t,i}-\bar R_t
+\approx
+\delta_{t,i}
++
+\nu_{t,i}
++
+\sigma(a_{t,i}-\bar a_t),&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(41)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;and hence&lt;/p&gt;
+&lt;div class="eq" id="eq-app-heterogeneous-reward-variance"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;s_t^2
+\approx
+\frac{1}{N}
+\sum_{i=1}^{N}
+\left[
+\delta_{t,i}
++
+\nu_{t,i}
++
+\sigma(a_{t,i}-\bar a_t)
+\right]^2.&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(42)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;Thus, data and sampling variation can affect heterogeneous ES in two ways. First, they can create accidental finite-population directions through Eq.&amp;nbsp;&lt;a class="xref eqref" href="#eq-app-heterogeneous-update"&gt;39&lt;/a&gt;. Second, they contribute directly to the reward variation used for normalization. When these nuisance components are approximately uncorrelated with the useful perturbation-dependent signal, they increase the reward variance and therefore dilute the relative contribution of the gradient signal after normalization.&lt;/p&gt;
+&lt;p&gt;Finally, summing the one-step update over \(T\) iterations gives&lt;/p&gt;
+&lt;div class="eq" id="eq-app-heterogeneous-cumulative"&gt;&lt;div class="eq-body"&gt;&lt;script type="math/tex; mode=display"&gt;\boxed{
+\begin{aligned}
+\theta_T-\theta_0
+\approx\;&amp;
+\sum_{t=0}^{T-1}
+\frac{\alpha\sigma}{s_t}
+\Sigma_{\epsilon,t}
+\overline{\nabla f}_t \\
+&amp;+
+\sum_{t=0}^{T-1}
+\frac{\alpha}{Ns_t}
+\sum_{i=1}^{N}
+(\delta_{t,i}+\nu_{t,i})
+(\epsilon_{t,i}-\bar\epsilon_t) \\
+&amp;+
+\sum_{t=0}^{T-1}\zeta_t.
+\end{aligned}
+}&lt;/script&gt;&lt;/div&gt;&lt;span class="eq-num"&gt;(43)&lt;/span&gt;&lt;/div&gt;
+&lt;p&gt;The perturbations are independently resampled at each iteration. Consequently, even if a particular serving arm were systematically assigned easier or harder data, that arm would generally correspond to a different parameter-space direction at the next iteration. Persistent arm-level reward differences therefore do not by themselves imply a persistent directional bias; such a bias requires reward variation to become systematically correlated with perturbation direction.&lt;/p&gt;
+&lt;p&gt;The cumulative expressions make the distinction between the three regimes explicit. Fixed-data ES repeatedly follows the reward gradient of the same empirical batch; fresh-data ES follows a sequence of shared minibatch gradients; and heterogeneous-data ES retains an average-gradient signal while introducing additional finite-population variation from differences in the data and sampled generations encountered by individual perturbations. The experiments in the main text test whether this remaining signal is sufficiently strong for learning under the relatively small populations used in practice.&lt;/p&gt;
+&lt;/details&gt;
+&lt;/section&gt;
+&lt;section class="sec appx" id="app-additional-results" data-label="app:additional-results" data-num="B"&gt;
+&lt;h2&gt;&lt;span class="secnum"&gt;B&lt;/span&gt;Additional Results&lt;/h2&gt;
+&lt;details class="appx-sub" id="app-all-models" data-label="app:all-models" data-num="B.1"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;B.1&lt;/span&gt;All Models under the Four Data Regimes&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;Figures&amp;nbsp;&lt;a class="xref figref" href="#fig-countdown-arms"&gt;8&lt;/a&gt; and&amp;nbsp;&lt;a class="xref figref" href="#fig-sudoku-arms"&gt;9&lt;/a&gt; show the learning curves for every model we trained on Countdown and Agentic Sudoku under all four data regimes; the main text shows one model per task. Giving each perturbation its own data (Hetero) costs little relative to the shared-data regimes for every model, and on OLMo-2 it is the best of the four. Sampled decoding (Hetero+Sample) costs most on OLMo-2 on Countdown and about five points on both Sudoku models.&lt;/p&gt;
+&lt;figure class="fig grid-2" data-label="fig:countdown-arms" id="fig-countdown-arms"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:countdown-qwen25-7b" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/countdown_qwen25_7b.svg" width="461" height="310" alt="Countdown learning curves for Qwen2.5-7B-Instruct under the four data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Qwen2.5-7B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:countdown-llama31-8b" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/countdown_llama31_8b.svg" width="461" height="310" alt="Countdown learning curves for Llama-3.1-8B-Instruct under the Fixed (ES), Fresh, Hetero and Deployment data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Llama-3.1-8B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:countdown-gemma3-4b" data-letter="c"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/countdown_gemma3_4b.svg" width="461" height="310" alt="Countdown learning curves for Gemma-3-4B-it under the four data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(c) Gemma-3-4B-it&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:countdown-olmo2-7b" data-letter="d"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/countdown_olmo2_7b.svg" width="461" height="310" alt="Countdown learning curves for OLMo-2-7B-Instruct under the four data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(d) OLMo-2-7B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 8.&lt;/span&gt; Countdown under the four data regimes, all four models. Held-out (dev) score over 300 ES iterations with 30 perturbations and 200 problems per perturbation per iteration; numbers at the right edge are the final scores.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;figure class="fig grid-2 medium" data-label="fig:sudoku-arms" id="fig-sudoku-arms"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:sudoku-q35-4b" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/sudoku_q35_4b.svg" width="461" height="310" alt="Agentic Sudoku learning curves for Qwen3.5-4B under the four data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Qwen3.5-4B&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:sudoku-q35-9b" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/sudoku_q35_9b.svg" width="461" height="310" alt="Agentic Sudoku learning curves for Qwen3.5-9B under the four data streams" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Qwen3.5-9B&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 9.&lt;/span&gt; Agentic Sudoku under the four data regimes, both models. The model fills the 15 blank cells of a \(9\times9\) grid, placing one digit per turn, and earns a reward of 1 only if the final grid is a valid solution with every given digit intact. Dev is the fraction of 1,000 held-out puzzles solved, over 500 ES iterations.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;/details&gt;
+&lt;details class="appx-sub" id="app-bigbench" data-label="app:bigbench" data-num="B.2"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;B.2&lt;/span&gt;BIG-Bench: All Models and Per-Category Gains&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-bigbench-arms"&gt;10&lt;/a&gt; shows the BIG-Bench learning curves for all three models under the two deployment-like regimes, and Table&amp;nbsp;&lt;a class="xref tabref" href="#tab-bigbench-categories"&gt;1&lt;/a&gt; breaks the Hetero+Sample gains down by task category. The gains are broad rather than concentrated: every category improves for Llama-3.1 and Qwen2.5, and nine of ten for OLMo-2.&lt;/p&gt;
+&lt;figure class="fig grid-3" data-label="fig:bigbench-arms" id="fig-bigbench-arms"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:bigbench-qwen25-7b" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/bigbench_qwen25_7b.svg" width="461" height="310" alt="BIG-Bench dev score for Qwen2.5-7B-Instruct, Hetero versus Deployment" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Qwen2.5-7B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:bigbench-llama31-8b" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/bigbench_llama31_8b.svg" width="461" height="310" alt="BIG-Bench dev score for Llama-3.1-8B-Instruct, Hetero versus Deployment" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Llama-3.1-8B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:bigbench-olmo2-7b" data-letter="c"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/bigbench_olmo2_7b.svg" width="461" height="310" alt="BIG-Bench dev score for OLMo-2-7B-Instruct, Hetero versus Deployment" loading="lazy" /&gt;&lt;div class="sub"&gt;(c) OLMo-2-7B-Instruct&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 10.&lt;/span&gt; BIG-Bench: a single model trained on 78 BIG-Bench tasks at once. Dev is the mean reward (exact match or chrF, depending on the task) with greedy decoding on 7,261 held-out examples from the same 78 tasks, over 500 ES iterations. Llama-3.1 uses a step size of &lt;span class="nw"&gt;\(2\times10^{-4}\),&lt;/span&gt; the other two models &lt;span class="nw"&gt;\(5\times10^{-4}\).&lt;/span&gt; Numbers at the right edge are the mean of each run's last six evaluations.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;figure class="fig tbl" data-label="tab:bigbench-categories" id="tab-bigbench-categories"&gt;
+&lt;div class="tbl-wrap"&gt;&lt;table&gt;
+&lt;thead&gt;&lt;tr&gt;&lt;th class="left"&gt;Category&lt;/th&gt;&lt;th class="center"&gt;Tasks&lt;/th&gt;&lt;th class="right"&gt;Qwen2.5-7B&lt;/th&gt;&lt;th class="right"&gt;Llama-3.1-8B&lt;/th&gt;&lt;th class="right"&gt;OLMo-2-7B&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Logic&lt;/td&gt;&lt;td class="center"&gt;18&lt;/td&gt;&lt;td class="right"&gt;+0.9&lt;/td&gt;&lt;td class="right"&gt;+3.8&lt;/td&gt;&lt;td class="right"&gt;+5.3&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Social&lt;/td&gt;&lt;td class="center"&gt;11&lt;/td&gt;&lt;td class="right"&gt;+1.4&lt;/td&gt;&lt;td class="right"&gt;+2.1&lt;/td&gt;&lt;td class="right"&gt;+5.6&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Multilingual&lt;/td&gt;&lt;td class="center"&gt;11&lt;/td&gt;&lt;td class="right"&gt;+0.6&lt;/td&gt;&lt;td class="right"&gt;+5.5&lt;/td&gt;&lt;td class="right"&gt;+1.0&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Linguistics&lt;/td&gt;&lt;td class="center"&gt;9&lt;/td&gt;&lt;td class="right"&gt;+5.5&lt;/td&gt;&lt;td class="right"&gt;+9.6&lt;/td&gt;&lt;td class="right"&gt;+7.9&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Math&lt;/td&gt;&lt;td class="center"&gt;8&lt;/td&gt;&lt;td class="right"&gt;+7.0&lt;/td&gt;&lt;td class="right"&gt;+6.1&lt;/td&gt;&lt;td class="right"&gt;+5.1&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Commonsense&lt;/td&gt;&lt;td class="center"&gt;6&lt;/td&gt;&lt;td class="right"&gt;+2.7&lt;/td&gt;&lt;td class="right"&gt;+5.5&lt;/td&gt;&lt;td class="right"&gt;+10.0&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Code&lt;/td&gt;&lt;td class="center"&gt;6&lt;/td&gt;&lt;td class="right"&gt;+2.1&lt;/td&gt;&lt;td class="right"&gt;+11.9&lt;/td&gt;&lt;td class="right"&gt;+4.9&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Factual&lt;/td&gt;&lt;td class="center"&gt;4&lt;/td&gt;&lt;td class="right"&gt;+5.4&lt;/td&gt;&lt;td class="right"&gt;+5.0&lt;/td&gt;&lt;td class="right"&gt;+25.6&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Other&lt;/td&gt;&lt;td class="center"&gt;3&lt;/td&gt;&lt;td class="right"&gt;+4.4&lt;/td&gt;&lt;td class="right"&gt;+4.5&lt;/td&gt;&lt;td class="right"&gt;+20.1&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td class="left"&gt;Reading&lt;/td&gt;&lt;td class="center"&gt;2&lt;/td&gt;&lt;td class="right"&gt;+0.5&lt;/td&gt;&lt;td class="right"&gt;+18.6&lt;/td&gt;&lt;td class="right"&gt;−1.4&lt;/td&gt;&lt;/tr&gt;
+&lt;tr class="rule"&gt;&lt;td class="left"&gt;All&lt;/td&gt;&lt;td class="center"&gt;78&lt;/td&gt;&lt;td class="right"&gt;+2.7&lt;/td&gt;&lt;td class="right"&gt;+5.9&lt;/td&gt;&lt;td class="right"&gt;+6.9&lt;/td&gt;&lt;/tr&gt;
+&lt;tr class="sub"&gt;&lt;td class="left"&gt;&amp;emsp; Start → end&lt;/td&gt;&lt;td class="center"&gt;&lt;/td&gt;&lt;td class="right"&gt;0.505 → 0.532&lt;/td&gt;&lt;td class="right"&gt;0.446 → 0.505&lt;/td&gt;&lt;td class="right"&gt;0.316 → 0.385&lt;/td&gt;&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Table 1.&lt;/span&gt; Improvement on the 78 trained BIG-Bench tasks by category under Hetero+Sample: change in dev score (points) from the first evaluation to the mean of the last six evaluations, over 500 ES iterations. Dev is the mean reward (exact match or chrF, depending on the task) on held-out examples of the trained tasks.&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;/details&gt;
+&lt;details class="appx-sub" id="app-judge-curves" data-label="app:judge-curves" data-num="B.3"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;B.3&lt;/span&gt;Learning Curves for Every Judge&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-judge-curves"&gt;11&lt;/a&gt; shows the full learning curves behind the final scores reported in the main text for the random-error, reward-biased, and input-biased judges.&lt;/p&gt;
+&lt;figure class="fig grid-2" data-label="fig:judge-curves" id="fig-judge-curves"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="panel" data-sublabel="fig:judge-error-rate-curves" data-letter="a"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_error_rate_curves.svg" width="619" height="403" alt="Learning curves for the clean judge and every random-error and reward-biased judge" loading="lazy" /&gt;&lt;div class="sub"&gt;(a) Random-Error and Reward-Biased Judges&lt;/div&gt;&lt;/div&gt;
+&lt;div class="panel" data-sublabel="fig:judge-region-curves" data-letter="b"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/judge_region_curves.svg" width="619" height="403" alt="Learning curves for the clean and input-biased judges, on targets 60 to 80 and on other targets" loading="lazy" /&gt;&lt;div class="sub"&gt;(b) Input-Biased Judge&lt;/div&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 11.&lt;/span&gt; Learning curves behind Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-judge-errors"&gt;5&lt;/a&gt;: (a) every random-error and reward-biased judge; (b) the input-biased judge on targets 60&amp;ndash;80 (solid) and on all other targets (dashed).&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;/details&gt;
+&lt;details class="appx-sub" id="app-awd" data-label="app:awd" data-num="B.4"&gt;
+&lt;summary&gt;&lt;h3&gt;&lt;span class="secnum"&gt;B.4&lt;/span&gt;Anchored Weight Decay: Full Curves&lt;/h3&gt;&lt;/summary&gt;
+&lt;p&gt;Figure&amp;nbsp;&lt;a class="xref figref" href="#fig-awd"&gt;12&lt;/a&gt; shows, for each of the three model&amp;ndash;task pairs, the dev score, the average change from the base model on the general benchmarks, and the weight drift, with and without AWD.&lt;/p&gt;
+&lt;figure class="fig grid-3 rows" data-label="fig:awd" id="fig-awd"&gt;
+&lt;div class="panels"&gt;
+&lt;div class="rowlabel" data-sublabel="fig:awd-countdown" data-letter="a"&gt;(a) Countdown, Gemma-3-4B&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_countdown_learning.svg" width="461" height="310" alt="Countdown dev score with and without AWD, Gemma-3-4B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_countdown_forgetting.svg" width="461" height="310" alt="Countdown average change from the base model with and without AWD, Gemma-3-4B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_countdown_drift.svg" width="461" height="310" alt="Countdown weight drift with and without AWD, Gemma-3-4B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="rowlabel" data-sublabel="fig:awd-sudoku" data-letter="b"&gt;(b) Sudoku, Qwen3.5-4B&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_sudoku_learning.svg" width="461" height="310" alt="Sudoku dev score with and without AWD, Qwen3.5-4B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_sudoku_forgetting.svg" width="461" height="310" alt="Sudoku average change from the base model with and without AWD, Qwen3.5-4B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_sudoku_drift.svg" width="461" height="310" alt="Sudoku weight drift with and without AWD, Qwen3.5-4B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="rowlabel" data-sublabel="fig:awd-bigbench" data-letter="c"&gt;(c) BIG-Bench, Llama-3.1-8B&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_bigbench_learning.svg" width="461" height="310" alt="BIG-Bench dev score with and without AWD, Llama-3.1-8B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_bigbench_forgetting.svg" width="461" height="310" alt="BIG-Bench average change from the base model with and without AWD, Llama-3.1-8B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;div class="panel"&gt;&lt;img src="https://bair.berkeley.edu/static/blog/population-serving/figures/awd_bigbench_drift.svg" width="461" height="310" alt="BIG-Bench weight drift with and without AWD, Llama-3.1-8B" loading="lazy" /&gt;&lt;/div&gt;
+&lt;/div&gt;
+&lt;figcaption&gt;&lt;span class="fignum"&gt;Figure 12.&lt;/span&gt; Learning with and without AWD. Left to right: dev score; average change from the base model across GSM8K, MMLU and IFEval, measured every 50 iterations; and weight drift &lt;span class="nw"&gt;\(\|\theta-\theta_0\|/\|\theta_0\|\).&lt;/span&gt;&lt;/figcaption&gt;
+&lt;/figure&gt;
+&lt;/details&gt;
+&lt;/section&gt;
+
+&lt;section class="sec citation"&gt;
+&lt;h2 id="citation"&gt;Citation&lt;/h2&gt;
+&lt;p&gt;Please cite this post as:&lt;/p&gt;
+&lt;p class="cite-text"&gt;Akshat Gupta, Marquita Ellis, Gopala Anumanchipalli and Leshem Choshen. &amp;ldquo;Learning Continually from Inference Compute.&amp;rdquo; Blog post, November 2026. https://akshat57.github.io/blog/population-serving/&lt;/p&gt;
+&lt;div class="bibtex"&gt;&lt;pre&gt;&lt;code&gt;@misc{gupta2026population,
+  title        = {Learning Continually from Inference Compute},
+  author       = {Gupta, Akshat and Ellis, Marquita and
+                  Anumanchipalli, Gopala and Choshen, Leshem},
+  year         = {2026},
+  month        = nov,
+  howpublished = {\url{https://akshat57.github.io/blog/population-serving/}},
+  note         = {Blog post}
+}&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+&lt;/section&gt;
+&lt;/div&gt;
+</description>
+      <guid isPermaLink="true">https://bair.berkeley.edu/blog/2026/12/21/population-serving/</guid>
+      <pubDate>Mon, 21 Dec 2026 12:54:00 -0800</pubDate>
+    </item>
     <item>
       <title>BAIR at CDC 2026</title>
       <link>https://bair.berkeley.edu/blog/2026/12/14/bair-at-cdc-2026/</link>
@@ -4351,895 +5161,6 @@ document.addEventListener("DOMContentLoaded", function () {
 </description>
       <guid isPermaLink="true">https://bair.berkeley.edu/blog/2026/11/09/bair-at-corl-2026/</guid>
       <pubDate>Mon, 09 Nov 2026 01:00:00 -0800</pubDate>
-    </item>
-    <item>
-      <title>From CUDA to MLX: How K-Search Brings Decades of Kernel Expertise to Apple Silicon</title>
-      <link>https://bair.berkeley.edu/blog/2026/07/29/cuda-to-mlx-k-search/</link>
-      <description>&lt;!-- twitter --&gt;
-&lt;meta name="twitter:title" content="From CUDA to MLX: How K-Search Brings Decades of Kernel Expertise to Apple Silicon" /&gt;
-
-&lt;meta name="twitter:card" content="summary_large_image" /&gt;
-
-&lt;meta name="twitter:image" content="https://bair.berkeley.edu/static/blog/cuda-to-mlx-k-search/cover.png" /&gt;
-
-&lt;meta name="keywords" content="CUDA, MLX, Apple Silicon, kernel optimization, evolutionary search, K-Search, FlashAttention, Mamba, state space models, Metal" /&gt;
-
-&lt;meta name="description" content="IBM Research extends K-Search, the evolutionary kernel search framework from Berkeley Sky Lab, with a CUDA-to-MLX translation layer that transfers expert kernel knowledge to Apple Silicon, reaching 97% of FlashAttention performance and a ~20x faster Mamba SSM prefill." /&gt;
-
-&lt;meta name="author" content="Shiyi Cao, Gal Bloch, Assaf Toledo, Michael Factor, Gil Vernik, Joseph E. Gonzalez" /&gt;
-
-&lt;p class="center"&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/cuda-to-mlx-k-search/cover.svg" alt="Kernel knowledge transfer from CUDA to MLX" /&gt;&lt;br /&gt;
-&lt;/p&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Figure 1: CUDA-to-MLX optimization translation map.&lt;/strong&gt; CUDA optimization knowledge can be translated into architecture-native MLX strategies rather than copied instruction-for-instruction.&lt;/p&gt;
-
-&lt;p&gt;We face a new epoch in computing. Hardware is changing rapidly — not just faster GPUs, but a growing range of chips from different vendors, each with its own architecture and often tailored to specific AI workloads. Software is changing just as fast, and AI coding tools now generate in minutes what took months of effort a few years ago.&lt;/p&gt;
-
-&lt;!--more--&gt;
-
-&lt;p&gt;With so much of computing now centered on AI, GPU kernels are a crucial component of its success. These are the low-level programs that run inside the GPU, and writing efficient ones is far from obvious — it takes years of expertise to get right. Transferring a kernel from one vendor’s hardware to another is harder still, and often means rediscovering the same optimizations from scratch. The CUDA ecosystem, for example, has accumulated decades of hard-won kernel expertise: hand-tuned implementations of attention, state space models, and other critical operations representing thousands of engineering hours. Newer hardware ecosystems (Apple Silicon, custom AI accelerators, and others) are growing fast but lack this depth.&lt;/p&gt;
-
-&lt;p&gt;In this work we ask whether that expertise can be transferred automatically. We built on &lt;a href="https://arxiv.org/abs/2602.19128"&gt;K-Search&lt;/a&gt;, an evolutionary kernel search framework introduced by Cao et al. at Berkeley Sky Lab that uses AI to optimize GPU kernels, and extended it with a backend for MLX — Apple’s machine-learning framework for its own Apple Silicon chips. We developed a novel structured CUDA-to-MLX translation layer that lets K-Search take existing CUDA kernels as a knowledge base and adapt them into high-quality GPU kernels for Apple Silicon, rather than rebuilding from scratch.&lt;/p&gt;
-
-&lt;p&gt;We show that our approach reaches near-expert level performance on Apple Silicon with 0.97x speedup compared to the native MLX Attention kernel, and up to a 20x prefill speedup over the community mlx-lm implementation on the Mamba SSM kernel; we report the numbers, and how much of the gain comes from the translation layer, in the sections below. Although we focus on MLX kernels for Apple Silicon, the method is not specific to MLX and applies to any ecosystem where CUDA expertise is transferable.&lt;/p&gt;
-
-&lt;h2 id="why-mlx"&gt;Why MLX?&lt;/h2&gt;
-
-&lt;p&gt;Apple’s MLX framework has seen remarkable adoption since late 2023. With Apple Silicon in hundreds of millions of MacBooks and Mac Studios, MLX enables local AI inference without cloud costs. The unified memory architecture makes it especially attractive for mid-sized models (7B–70B parameters on M series chips).&lt;/p&gt;
-
-&lt;p&gt;Yet beneath this momentum lies a significant gap: many performance-critical kernels that the NVIDIA ecosystem takes for granted: paged attention, optimized SSM scan kernels, fused MoE routing are either absent or naive without hardware-specific tuning. MLX runs models correctly but often leaves significant performance on the table.&lt;/p&gt;
-
-&lt;p&gt;This gap is what motivates the rest of this post.&lt;/p&gt;
-
-&lt;h2 id="what-is-k-search"&gt;What is K-Search?&lt;/h2&gt;
-
-&lt;p&gt;K-Search is an evolutionary kernel optimization framework originally developed by our first author Shiyi Cao at UC Berkeley Sky Lab. Given a naive kernel and a hardware specification, it runs an iterative optimization loop: an LLM reasons about which optimizations to try next, a code-writing model generates candidate kernels, and those candidates are compiled and benchmarked on real hardware.&lt;/p&gt;
-
-&lt;p&gt;Measurements feed back into the search, which keeps refining, pursuing promising directions and dropping dead ends until performance converges.&lt;/p&gt;
-
-&lt;p class="center"&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/cuda-to-mlx-k-search/algorithm-01-k-search.svg" alt="Pseudocode for K-Search via co-evolving world models" width="460" /&gt;&lt;br /&gt;
-&lt;/p&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Algorithm 1: K-Search via co-evolving world models.&lt;/strong&gt; The search alternates between selecting the most promising action, instantiating and evaluating code until improvement stagnates, and evolving the world model through insert, update, and prune operations. Adapted from &lt;a href="https://arxiv.org/abs/2602.19128"&gt;Cao et al. (2026)&lt;/a&gt;.&lt;/p&gt;
-
-&lt;p&gt;Search is grounded by a Spec: a domain-specific document encoding hardware rules, optimization patterns, and mathematical constraints which keeps generated code from hallucinating invalid primitives and ensures candidates will actually compile and run efficiently.&lt;/p&gt;
-
-&lt;p&gt;In our runs, a single model (Gemini 3.5 Pro Preview) plays both roles: it maintains the reasoning state and writes the kernels. The reasoning half is prompted as a “GPU kernel performance engineer” and asked to work through a fixed analysis before proposing anything: classify the kernel (reduction, scan, attention/softmax, …), rewrite the reference computation in canonical form, map out data layout and access patterns, and hypothesize the likely bottleneck (bandwidth, latency, compute, or synchronization) in each runtime regime. Only then does it emit candidate optimizations, each as a single change implementable in one iteration.&lt;/p&gt;
-
-&lt;p&gt;We call the persistent reasoning state a &lt;em&gt;world model&lt;/em&gt;. Rather than a flat list of things to try, it is a decision (prefix) tree: each root→leaf path composes a full optimization plan, and sibling branches are competing alternatives. Every node is scored — an &lt;code class="language-plaintext highlighter-rouge"&gt;overall_rating&lt;/code&gt; in [0, 10], a &lt;code class="language-plaintext highlighter-rouge"&gt;confidence&lt;/code&gt; in [0, 1], and per-node &lt;code class="language-plaintext highlighter-rouge"&gt;impacts&lt;/code&gt; on memory bandwidth, register pressure, and compute/hardware fit — so the search can rank partial plans and expand the most promising ones. The tree persists and grows across rounds: refining an idea adds a child node rather than overwriting its parent, and if the best score fails to improve for a few rounds (a stagnation window) the search backs off to explore an alternative branch. A single node, as it appears mid-run on the attention kernel, looks like this:&lt;/p&gt;
-
-&lt;div class="post-code-compact"&gt;
-
-  &lt;div class="language-json highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;&lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="w"&gt;
-  &lt;/span&gt;&lt;span class="nl"&gt;"action"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="s2"&gt;"Replace the threadgroup-memory softmax reduction
-             with a register-only reduction: each SIMD group
-             owns 8 query rows and reduces across lanes with
-             simd_shuffle_xor, removing a threadgroup_barrier."&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="w"&gt;
-  &lt;/span&gt;&lt;span class="nl"&gt;"difficulty_1_to_5"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;4&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="w"&gt;
-  &lt;/span&gt;&lt;span class="nl"&gt;"impacts"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="w"&gt;
-    &lt;/span&gt;&lt;span class="nl"&gt;"memory_bandwidth"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt;  &lt;/span&gt;&lt;span class="mi"&gt;8&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="w"&gt;
-    &lt;/span&gt;&lt;span class="nl"&gt;"register_pressure"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;4&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="w"&gt;   &lt;/span&gt;&lt;span class="err"&gt;//&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;risk:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;spill&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;if&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;Br&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;&amp;gt;&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;8&lt;/span&gt;&lt;span class="w"&gt;
-    &lt;/span&gt;&lt;span class="nl"&gt;"compute_hw_fit"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt;    &lt;/span&gt;&lt;span class="mi"&gt;9&lt;/span&gt;&lt;span class="w"&gt;    &lt;/span&gt;&lt;span class="err"&gt;//&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;SIMD&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;width&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;32&lt;/span&gt;&lt;span class="err"&gt;;&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;keep&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="err"&gt;tile&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;8&lt;/span&gt;&lt;span class="err"&gt;x&lt;/span&gt;&lt;span class="mi"&gt;8&lt;/span&gt;&lt;span class="w"&gt;
-  &lt;/span&gt;&lt;span class="p"&gt;},&lt;/span&gt;&lt;span class="w"&gt;
-  &lt;/span&gt;&lt;span class="nl"&gt;"overall_rating_0_to_10"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mi"&gt;8&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="w"&gt;
-  &lt;/span&gt;&lt;span class="nl"&gt;"confidence_0_to_1"&lt;/span&gt;&lt;span class="p"&gt;:&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="mf"&gt;0.7&lt;/span&gt;&lt;span class="w"&gt;
-&lt;/span&gt;&lt;span class="p"&gt;}&lt;/span&gt;&lt;span class="w"&gt;
-&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;  &lt;/div&gt;
-
-&lt;/div&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Listing 1: Example K-Search world-model node.&lt;/strong&gt; Each candidate optimization records a concrete action, estimated hardware impacts, an overall priority rating, and the model's confidence.&lt;/p&gt;
-
-&lt;p class="center"&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/cuda-to-mlx-k-search/best-figure-01-ksearch-loop.svg" alt="Overview of the K-Search loop" width="700" /&gt;&lt;br /&gt;
-&lt;/p&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Figure 2: Overview of K-Search.&lt;/strong&gt; The framework operates on a &lt;strong&gt;Search State&lt;/strong&gt; $S_t$ structured as a search tree. The tree consists of Closed nodes (blue, visited states with attached program like $x_{12}$) and a Frontier of Open nodes (orange, pending hypotheses like $u_{13}$). The workflow iterates through three phases: (1) &lt;strong&gt;Action Selection&lt;/strong&gt;, where the most promising action node is retrieved from the frontier based on world model estimated priority score $V$; (2) &lt;strong&gt;Local Refinement&lt;/strong&gt;, where a stochastic policy $\pi_{\mathrm{code}}$ samples concrete implementations until stagnation; and (3) &lt;strong&gt;World Model Update&lt;/strong&gt;, where the LLM reasons over the trajectory to update the search tree via &lt;em&gt;Insert&lt;/em&gt; (adding new actions), &lt;em&gt;Update&lt;/em&gt; (adjusting $V$, e.g., $u_{11}$ dropping from 0.9 to 0.6), and &lt;em&gt;Prune&lt;/em&gt; (removing less promising nodes like $u_{10}$).&lt;/p&gt;
-
-&lt;p&gt;The original K-Search paper evaluated this search strategy on CUDA kernels from FlashInfer. Across GQA decode, MLA decode, MLA prefill, and MoE, K-Search improved more consistently than OpenEvolve and ShinkaEvolve over the same 120-iteration budget. These results establish the search framework we build on here; the remainder of this post asks whether its optimization knowledge can transfer beyond CUDA.&lt;/p&gt;
-
-&lt;p class="center"&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/cuda-to-mlx-k-search/best-figure-03-ksearch-main-results.svg" alt="K-Search benchmark results compared with OpenEvolve and ShinkaEvolve" width="900" /&gt;&lt;br /&gt;
-&lt;/p&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Figure 3: Main results from the original K-Search paper.&lt;/strong&gt; Across three runs, K-Search achieves stronger best-so-far search scores, per-workload kernel performance, and speedup distributions than OpenEvolve and ShinkaEvolve on four FlashInfer CUDA kernels. Reproduced exactly from &lt;a href="https://arxiv.org/abs/2602.19128"&gt;Cao et al. (2026)&lt;/a&gt;.&lt;/p&gt;
-
-&lt;h2 id="building-an-mlx-backend"&gt;Building an MLX backend&lt;/h2&gt;
-
-&lt;p&gt;To bring K-Search to Apple Silicon, we first built a native MLX backend. We implemented a full MLX-specific task adapter for K-Search, including:&lt;/p&gt;
-
-&lt;ul&gt;
-  &lt;li&gt;An MLX task backend in &lt;code class="language-plaintext highlighter-rouge"&gt;k_search/tasks/&lt;/code&gt; handling kernel compilation and execution on Apple Silicon via MLX’s Metal/C++ APIs.&lt;/li&gt;
-  &lt;li&gt;Updated kernel generator prompts for writing and modifying Metal/MLX kernels.&lt;/li&gt;
-  &lt;li&gt;MLX-specific benchmarking integration using &lt;code class="language-plaintext highlighter-rouge"&gt;mlx.core&lt;/code&gt; measurement utilities.&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;h2 id="translating-cuda-expertise-to-mlx"&gt;Translating CUDA expertise to MLX&lt;/h2&gt;
-
-&lt;p&gt;However, the more interesting challenge was not simply running K-Search on MLX. The key insight is that expert CUDA kernels encode decades of optimization knowledge that is transferable to Apple GPU if you can bridge the conceptual gap. Simply handing an LLM a CUDA kernel and asking it to port it is not enough: without deep hardware context, it produces code that is syntactically valid but architecturally wrong (wrong tile sizes, invalid primitives, mismatched memory assumptions).&lt;/p&gt;
-
-&lt;p&gt;Our translation layer consists of:&lt;/p&gt;
-
-&lt;ul&gt;
-  &lt;li&gt;&lt;strong&gt;Concept mapping tables:&lt;/strong&gt; A structured glossary of CUDA primitives and their MLX/Metal equivalents with hard constraints. For example:
-    &lt;ul&gt;
-      &lt;li&gt;&lt;code class="language-plaintext highlighter-rouge"&gt;__shared__&lt;/code&gt; maps to Metal &lt;code class="language-plaintext highlighter-rouge"&gt;threadgroup&lt;/code&gt; memory but with a hard 32 KB limit (vs. NVIDIA’s 48 KB)&lt;/li&gt;
-      &lt;li&gt;&lt;code class="language-plaintext highlighter-rouge"&gt;warp_reduce&lt;/code&gt; maps to MMA (preferred)&lt;/li&gt;
-      &lt;li&gt;&lt;code class="language-plaintext highlighter-rouge"&gt;__syncthreads()&lt;/code&gt; becomes &lt;code class="language-plaintext highlighter-rouge"&gt;threadgroup_barrier(mem_flags::mem_tg)&lt;/code&gt;&lt;/li&gt;
-      &lt;li&gt;H100’s ~3.35 TB/s HBM3 maps to M3 Max’s ~400 GB/s unified DRAM a bandwidth difference that reshapes which optimizations are worth pursuing.&lt;/li&gt;
-    &lt;/ul&gt;
-  &lt;/li&gt;
-  &lt;li&gt;&lt;strong&gt;MLX-specific hints and patterns:&lt;/strong&gt; Concrete code-level patterns for operations with no direct CUDA equivalent, such as register-based row reductions using &lt;code class="language-plaintext highlighter-rouge"&gt;simd_shuffle_xor&lt;/code&gt; in an 8×8 MMA tile layout, or the “exp2 trick” (replacing $exp(x)$ with $exp_2(x \log_2 e)$) for faster softmax on Apple’s fast $exp_2$ hardware instruction.&lt;/li&gt;
-  &lt;li&gt;&lt;strong&gt;Reusable assertions:&lt;/strong&gt; Expert kernel behaviors reframed as properties the evolutionary search must preserve, rather than code to copy.&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;h2 id="matching-expert-kernel-performance-the-attention-kernel"&gt;Matching expert kernel performance: the Attention kernel&lt;/h2&gt;
-
-&lt;p&gt;We evaluate three configurations of an MLX attention kernel for Apple Silicon: (1) a naive baseline, (2) pure evolution with no additional provided context, and (3) a full context translation layer, which supplies the optimizer with architecture-specific implementation knowledge extracted from high-performance kernels (e.g., FlashAttention-2), letting the evolutionary search reason about implementation strategies rather than starting from a naive kernel. Together, these three configurations let us isolate the exact impact of the translation layer.&lt;/p&gt;
-
-&lt;p class="center"&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/cuda-to-mlx-k-search/best-figure-02-attention-optimizations.svg" alt="Performance scaling of the Attention Kernel through stacked optimizations" width="700" /&gt;&lt;br /&gt;
-&lt;/p&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Figure 4:&lt;/strong&gt; Performance scaling of the Attention Kernel through stacked optimizations. The "Full Context" configuration successfully discovers and implements advanced strategies like double buffering and loop unrolling, achieving near-expert performance.&lt;/p&gt;
-
-&lt;p&gt;The jump from 0.26× to 0.97× the speed of Apple’s state-of-the-art attention kernel — illustrates how much the translation layer matters. With full context, the evolved kernel independently discovers the key optimizations in FlashAttention 2: threadgroup memory tiling, online softmax, K-transposition for memory access, and the exp2 trick. The last of these replaces every softmax exponential with a base-2 exponential,&lt;/p&gt;
-
-\[e^x = 2^{x \log_2 e},\]
-
-&lt;p&gt;which is exact and lets the kernel use Apple’s fast &lt;code class="language-plaintext highlighter-rouge"&gt;fast::exp2()&lt;/code&gt; hardware instruction directly instead of paying for a base conversion at runtime.&lt;/p&gt;
-
-&lt;h2 id="a-20-faster-prefill-the-mamba-ssm-kernel"&gt;A 20× faster prefill: the Mamba SSM kernel&lt;/h2&gt;
-
-&lt;p&gt;To evaluate whether K-Search generalizes beyond attention kernels, we applied it to the state-space model (SSM) kernel used by Mamba. Unlike attention, the computational bottleneck is a recurrent state update rather than a softmax, providing a substantially different optimization challenge. We compare the evolved implementation against the community MLX implementation (mlx-lm) and the PyTorch reference implementation (mamba.py) on an M1 Max.&lt;/p&gt;
-
-&lt;p&gt;Evaluated on mamba-370m f16, M1 Max 64GB:&lt;/p&gt;
-
-&lt;div class="cuda-mlx-results-table"&gt;
-
-  &lt;table&gt;
-    &lt;thead&gt;
-      &lt;tr&gt;
-        &lt;th&gt;Metric&lt;/th&gt;
-        &lt;th&gt;mlx-mamba (ours)&lt;/th&gt;
-        &lt;th&gt;mlx-lm (community)&lt;/th&gt;
-        &lt;th&gt;mamba.py&lt;/th&gt;
-      &lt;/tr&gt;
-    &lt;/thead&gt;
-    &lt;tbody&gt;
-      &lt;tr&gt;
-        &lt;td&gt;Decode&lt;/td&gt;
-        &lt;td&gt;152 tok/s&lt;/td&gt;
-        &lt;td&gt;116 tok/s&lt;/td&gt;
-        &lt;td&gt;40 tok/s&lt;/td&gt;
-      &lt;/tr&gt;
-      &lt;tr&gt;
-        &lt;td&gt;Prefill L=512&lt;/td&gt;
-        &lt;td&gt;5,751 tok/s&lt;/td&gt;
-        &lt;td&gt;329 tok/s&lt;/td&gt;
-        &lt;td&gt;1,089 tok/s&lt;/td&gt;
-      &lt;/tr&gt;
-      &lt;tr&gt;
-        &lt;td&gt;Prefill L=1024&lt;/td&gt;
-        &lt;td&gt;6,010 tok/s&lt;/td&gt;
-        &lt;td&gt;327 tok/s&lt;/td&gt;
-        &lt;td&gt;1,127 tok/s&lt;/td&gt;
-      &lt;/tr&gt;
-      &lt;tr&gt;
-        &lt;td&gt;Prefill L=2048&lt;/td&gt;
-        &lt;td&gt;6,612 tok/s&lt;/td&gt;
-        &lt;td&gt;326 tok/s&lt;/td&gt;
-        &lt;td&gt;1,092 tok/s&lt;/td&gt;
-      &lt;/tr&gt;
-      &lt;tr&gt;
-        &lt;td&gt;Prefill L=4096&lt;/td&gt;
-        &lt;td&gt;6,743 tok/s&lt;/td&gt;
-        &lt;td&gt;339 tok/s&lt;/td&gt;
-        &lt;td&gt;1,042 tok/s&lt;/td&gt;
-      &lt;/tr&gt;
-    &lt;/tbody&gt;
-  &lt;/table&gt;
-
-&lt;/div&gt;
-
-&lt;p class="cuda-mlx-fig-caption"&gt;&lt;strong&gt;Table 1:&lt;/strong&gt; Prefill and decode throughput on mamba-370m (f16, M1 Max 64GB). mlx-mamba (ours) reaches ~20× higher prefill throughput than the community mlx-lm baseline, while decode remains comparable.&lt;/p&gt;
-
-&lt;p&gt;The ~20× prefill speedup over mlx-lm comes down to one difference: mlx-lm does not implement a parallel scan for the SSM. The state recurrence&lt;/p&gt;
-
-\[h_t = \bar{a}_t h_{t-1} + \bar{b}_t\]
-
-&lt;p&gt;looks inherently sequential, but each step can be written as a pair $(\bar{a}_t, \bar{b}_t)$ under the associative combine&lt;/p&gt;
-
-\[(a_2, b_2) \circ (a_1, b_1) = \left(a_2 a_1,\ a_2 b_1 + b_2\right),\]
-
-&lt;p&gt;which reproduces the recurrence exactly. Because the operator is associative, the whole sequence can be evaluated with a parallel (prefix) scan in $O(\log N)$ dependent steps instead of $O(N)$. mlx-lm skips this and processes tokens one at a time, leaving most of Apple Silicon’s compute idle; our evolved Metal kernel applies the scan and makes much fuller use of GPU throughput. The gain shows up in prefill, where the full sequence is available to scan in parallel, and not in single-token decode, where there is only one new token per step and no scan to parallelize — which is why the decode row is roughly flat while prefill is ~20×.&lt;/p&gt;
-
-&lt;p&gt;mamba.py is slow on both prefill and decode because it is a PyTorch reference implementation that falls back to CPU or MPS on Apple Silicon, forgoing the hardware-specific optimizations that MLX’s Metal backend makes possible.&lt;/p&gt;
-
-&lt;h2 id="whats-next"&gt;What’s next?&lt;/h2&gt;
-
-&lt;p&gt;On the two kernels we studied, AI-driven evolutionary kernel search grounded in structured cross-platform translation knowledge reached near-expert performance on Apple Silicon without a team of GPU experts starting from scratch. We do not yet know how far this generalizes, but the result is encouraging.&lt;/p&gt;
-
-&lt;p&gt;For us the main takeaway is that the bottleneck was not the LLM’s ability to write Metal code, but the quality of the context and constraints we gave it. Our CUDA translation layer converts existing NVIDIA kernel expertise into actionable guidance for Apple Silicon, and lets K-Search’s evolutionary search do the rest.&lt;/p&gt;
-
-&lt;p&gt;We are actively extending this work in several directions: supporting new architectures, with current efforts focused on developing new kernels for the IBM Spyre AIU and broader hardware targets; adding more kernels such as paged attention and fused MoE routing; and improving integration with the K-Search evolution loop to make translation context even more automatic.&lt;/p&gt;
-
-&lt;h2 id="acknowledgements"&gt;Acknowledgements&lt;/h2&gt;
-
-&lt;p&gt;This work was carried out by IBM Research and builds on K-Search from the UC Berkeley Sky Lab (&lt;a href="https://arxiv.org/abs/2602.19128"&gt;Cao et al., 2026&lt;/a&gt;). We welcome collaboration and feedback from the MLX and broader AI systems communities. If you are working on kernel optimization for non-CUDA hardware, we would love to hear from you.&lt;/p&gt;
-
-&lt;hr /&gt;
-
-&lt;h2 id="citation"&gt;Citation&lt;/h2&gt;
-
-&lt;div class="language-bibtex highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;&lt;span class="nc"&gt;@article&lt;/span&gt;&lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="nl"&gt;cao2026k&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-  &lt;span class="na"&gt;title&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{K-Search: LLM Kernel Generation via Co-Evolving Intrinsic World Model}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-  &lt;span class="na"&gt;author&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{Cao, Shiyi and Mao, Ziming and Gonzalez, Joseph E and Stoica, Ion}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-  &lt;span class="na"&gt;journal&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{arXiv preprint arXiv:2602.19128}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-  &lt;span class="na"&gt;year&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{2026}&lt;/span&gt;
-&lt;span class="p"&gt;}&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;div class="post-appendix"&gt;
-
-  &lt;h2 id="appendix-try-it-yourself"&gt;Appendix: Try it yourself&lt;/h2&gt;
-
-  &lt;p&gt;The MLX backend is built on top of the open-source K-Search repo, so the results here can be reproduced directly. The steps are:&lt;/p&gt;
-
-  &lt;p&gt;1. Clone and install&lt;/p&gt;
-
-  &lt;div class="language-bash highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;git clone https://github.com/caoshiyi/K-Search.git
-&lt;span class="nb"&gt;cd &lt;/span&gt;K-Search
-
-uv pip &lt;span class="nb"&gt;install &lt;/span&gt;openai wandb
-uv pip &lt;span class="nb"&gt;install &lt;/span&gt;git+https://github.com/caoshiyi/flashinfer-bench-ksearch.git
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;  &lt;/div&gt;
-
-  &lt;p&gt;2. Set your credentials&lt;/p&gt;
-
-  &lt;p&gt;Open the relevant script under scripts/ and set three variables at the top:&lt;/p&gt;
-
-  &lt;div class="language-bash highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;&lt;span class="nv"&gt;KSEARCH_ROOT&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;/path/to/K-Search
-&lt;span class="nv"&gt;API_KEY&lt;/span&gt;&lt;span class="o"&gt;=&lt;/span&gt;your-llm-api-key
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;  &lt;/div&gt;
-
-  &lt;p&gt;3. Run kernel search&lt;/p&gt;
-
-  &lt;div class="language-bash highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;&lt;span class="c"&gt;# Optimize Flash Attention on Apple Silicon (world-model mode)&lt;/span&gt;
-bash scripts/mac_flash_attention_wm.sh
-
-&lt;span class="c"&gt;# Or a Mamba SSM kernel, e.g. the selective scan&lt;/span&gt;
-bash scripts/mamba_selective_scan_fwd_wm.sh
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;  &lt;/div&gt;
-
-  &lt;p&gt;Full CLI reference and documentation are in the README.&lt;/p&gt;
-
-&lt;/div&gt;
-</description>
-      <guid isPermaLink="true">https://bair.berkeley.edu/blog/2026/07/29/cuda-to-mlx-k-search/</guid>
-      <pubDate>Wed, 29 Jul 2026 02:00:00 -0700</pubDate>
-    </item>
-    <item>
-      <title>Teaching LLMs to Update Beliefs for Efficient Long-Horizon Interaction</title>
-      <link>https://bair.berkeley.edu/blog/2026/07/26/abbel/</link>
-      <description>&lt;!-- twitter --&gt;
-&lt;meta name="twitter:title" content="Teaching LLMs to Update Beliefs for Efficient Long-Horizon Interaction" /&gt;
-
-&lt;meta name="twitter:card" content="summary_large_image" /&gt;
-
-&lt;!-- PRODUCTION: &lt;meta name="twitter:image" content="https://bair.berkeley.edu/static/blog/abbel/cover.png"&gt; --&gt;
-&lt;meta name="twitter:image" content="https://bair.berkeley.edu/static/blog/abbel/cover.png" /&gt;
-
-&lt;meta name="keywords" content="Long Horizon, LLM training, Summarization, Efficient Context Representation, Context Compression" /&gt;
-
-&lt;meta name="description" content="As task horizons grow, LLM contexts can’t scale forever. Self-summarization enables concise, interpretable contexts, but at a significant performance cost, especially for human assistance domains where high quality data is scarce, e.g., collaborative code generation. We address this with ABBEL: a framework that isolates and supervises the information content of summaries in the form of natural-language belief states." /&gt;
-
-&lt;meta name="author" content="Jakob Bjorner, Aly Lidayan, Satvik Golechha, Kartik Goyal, Alane Suhr" /&gt;
-
-&lt;style&gt;
-.abbel-fig {
-  display: block;
-  text-align: center;
-  margin: 2.4em 0;
-  line-height: 1.4;
-  max-width: 100%;
-}
-.abbel-fig img {
-  display: block;
-  margin: 0.65em auto 0;
-  height: auto;
-  max-width: 100%;
-}
-/* Image sizes; captions use a narrower measure below */
-.abbel-fig--wide img { width: 100%; max-width: 100%; }
-.abbel-fig--wide-90 img { width: 100%; max-width: 90%; }
-.abbel-fig--wide-lg img { width: 100%; max-width: 100%; }
-.abbel-fig--chart img { width: 100%; max-width: 82%; }
-.abbel-fig--chart-sm img { width: 100%; max-width: 64%; }
-.abbel-fig--portrait img { width: 50%; max-width: 520px; }
-.abbel-fig--equation img { width: 100%; max-width: 52%; }
-.abbel-fig--video {
-  width: 110%;
-  max-width: 110%;
-  margin-left: -5%;
-  margin-right: -5%;
-  box-sizing: border-box;
-}
-.abbel-fig--video .abbel-frames {
-  max-width: 100%;
-  width: 100%;
-}
-.abbel-frames {
-  margin: 0.65em auto 0;
-  max-width: 100%;
-  user-select: none;
-}
-.abbel-frames__stage {
-  position: relative;
-  cursor: pointer;
-  border: none;
-  background: transparent;
-  line-height: 0;
-  width: 100%;
-}
-.abbel-frames__stage img {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-.abbel-frames__hint {
-  position: absolute;
-  right: 0.55em;
-  bottom: 0.55em;
-  background: rgba(0,0,0,0.4);
-  color: #fff;
-  font-size: 0.68em;
-  font-style: normal;
-  padding: 0.18em 0.5em;
-  border-radius: 3px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.2s ease;
-}
-.abbel-frames__stage:hover .abbel-frames__hint,
-.abbel-frames.is-paused .abbel-frames__hint {
-  opacity: 1;
-}
-.abbel-frames.is-playing .abbel-frames__hint {
-  opacity: 0;
-}
-.abbel-frames__controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55em;
-  margin-top: 0.35em;
-  flex-wrap: wrap;
-}
-.abbel-frames__controls button {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: #999;
-  font: inherit;
-  font-size: 0.78em;
-  padding: 0.15em 0.35em;
-  border-radius: 2px;
-  cursor: pointer;
-}
-.abbel-frames__controls button:hover {
-  color: #666;
-  background: transparent;
-}
-.abbel-frames__controls button.abbel-frames__next,
-.abbel-frames__controls button.abbel-frames__prev {
-  color: #bbb;
-  font-weight: 400;
-}
-.abbel-frames__controls button.abbel-frames__next:hover,
-.abbel-frames__controls button.abbel-frames__prev:hover {
-  color: #999;
-}
-.abbel-frames__controls button#abbel-frames-play {
-  color: #777;
-  letter-spacing: 0.02em;
-}
-.abbel-frames__controls button[aria-pressed="true"] {
-  background: transparent;
-  color: #555;
-  border-color: transparent;
-}
-.abbel-frames__meta {
-  font-size: 0.72em;
-  color: #bbb;
-  font-variant-numeric: tabular-nums;
-  min-width: 4em;
-  text-align: center;
-}
-.abbel-frames__dots {
-  display: flex;
-  justify-content: center;
-  gap: 0.25em;
-  margin-top: 0.25em;
-  flex-wrap: wrap;
-}
-.abbel-frames__dots button {
-  appearance: none;
-  width: 0.4em;
-  height: 0.4em;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid #ccc;
-  background: #fff;
-  cursor: pointer;
-}
-.abbel-frames__dots button[aria-current="true"] {
-  background: #aaa;
-  border-color: #aaa;
-}
-.abbel-fig .abbel-fig-cap,
-i.abbel-fig-cap {
-  display: block;
-  text-align: center;
-  font-style: italic;
-  color: #444;
-  margin: 2.7em auto 0.15em;
-  max-width: 38em;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 0 0.5em;
-  font-size: 0.8rem;
-  line-height: 1.4;
-}
-.abbel-fig .abbel-fig-cap sub,
-.abbel-fig .abbel-fig-cap sup,
-i.abbel-fig-cap sub,
-i.abbel-fig-cap sup {
-  font-size: 0.75em;
-  line-height: 0;
-}
-.abbel-fig--tight .abbel-fig-cap {
-  margin-top: 0.9em; /* ~1/3 of default figure→caption gap */
-}
-.abbel-fig--equation .abbel-fig-cap {
-  margin-top: 1.35em; /* half of default 2.7em figure→caption gap */
-}
-.abbel-fig--chart-sm .abbel-fig-cap {
-  margin-top: 1.35em; /* one line less than default 2.7em */
-}
-
-
-
-@media screen and (max-width: 40em) {
-  .abbel-fig--wide img,
-  .abbel-fig--wide-lg img,
-  .abbel-fig--wide-90 img,
-  .abbel-fig--chart img,
-  .abbel-fig--chart-sm img { max-width: 100%; }
-  .abbel-fig--equation img { max-width: 75%; }
-  .abbel-fig--portrait img { max-width: 50%; }
-  .abbel-fig--video {
-    width: 100%;
-    max-width: 100%;
-    margin-left: 0;
-    margin-right: 0;
-  }
-  .abbel-fig--video .abbel-frames { max-width: 100%; }
-  .abbel-fig .abbel-fig-cap { max-width: 100%; }
-}
-.abbel-footnotes {
-  font-size: 0.8em;
-  color: #888;
-  font-style: italic;
-  margin: 1.5em 0;
-}
-.abbel-footnotes ol {
-  padding-left: 1.25em;
-  margin: 0.4em 0 0;
-}
-.abbel-footnotes li {
-  margin: 0.55em 0;
-}
-.abbel-footnotes p {
-  margin: 0.2em 0;
-}
-.abbel-footnotes a {
-  color: #888;
-}
-.abbel-table-wrap { overflow-x: auto; margin: 0.5em auto 0; text-align: center; }
-.abbel-fig--table { margin: 2.4em 0; }
-.abbel-fig--table .abbel-table-wrap { margin: 0.65em auto 0; }
-.abbel-table {
-  width: 100%;
-  max-width: 560px;
-  margin: 0 auto;
-  border-collapse: collapse;
-  font-size: 0.88em;
-  line-height: 1.35;
-}
-.abbel-table th,
-.abbel-table td {
-  padding: 0.5em 0.7em;
-  border-bottom: 1px solid #ddd;
-  text-align: center;
-  vertical-align: middle;
-}
-.abbel-table th {
-  border-bottom: 2px solid #333;
-  font-weight: 600;
-}
-.abbel-table th:first-child,
-.abbel-table td:first-child { text-align: left; }
-.abbel-table tr.abbel-baseline td { color: #888; font-style: italic; }
-.abbel-ack a {
-  color: #1565c0;
-  font-weight: 500;
-  text-decoration: none;
-  border-bottom: 1px solid #90caf9;
-  padding-bottom: 0.06em;
-}
-.abbel-ack a:hover {
-  color: #0d47a1;
-  border-bottom-color: #1565c0;
-}
-
-/* Suppress "View on alphaXiv" badges/tags (browser extension / userscript injectors) */
-a[href*="alphaxiv.org"],
-a[href*="alphaXiv"],
-[class*="alphaxiv"],
-[class*="alphaXiv"],
-[class*="AlphaXiv"],
-[id*="alphaxiv"],
-[id*="alphaXiv"],
-[data-alphaxiv],
-[data-alpha-xiv],
-img[src*="alphaxiv"],
-img[alt*="alphaXiv" i],
-img[alt*="alphaxiv" i],
-button[aria-label*="alphaXiv" i],
-a[title*="alphaXiv" i],
-a[aria-label*="alphaXiv" i],
-span[title*="alphaXiv" i] {
-  display: none !important;
-  visibility: hidden !important;
-  width: 0 !important;
-  height: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-  position: absolute !important;
-  left: -9999px !important;
-}
-
-/* Section / subsection spacing (title → body, and gap before next section) */
-.post-content &gt; h2 {
-  margin-top: 2.6em;
-  margin-bottom: 0.75em;
-}
-.post-content &gt; h2:first-of-type {
-  margin-top: 1.6em;
-}
-.post-content &gt; h3 {
-  margin-top: 1.85em;
-  margin-bottom: 0.6em;
-}
-&lt;/style&gt;
-
-&lt;p class="abbel-fig abbel-fig--wide abbel-fig--tight"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/ABBEL main figure.png" alt="ABBEL overview"&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/ABBEL%20main%20figure.png" alt="ABBEL overview" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 1: Overview of ABBEL compared to traditional recursive summarization. Beliefs replace the full interaction history as the agent’s working context, and belief grading improves performance by
-supervising the contents of each belief state..&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;p&gt;As task horizons grow, LLM contexts can’t scale forever. Self-summarization enables concise, interpretable contexts, but at a significant performance cost, especially for human assistance domains where high quality data is scarce, e.g., collaborative code generation. We address this with ABBEL: a framework that isolates and supervises the information content of summaries in the form of natural-language belief states.
-&lt;!--more--&gt;&lt;/p&gt;
-
-&lt;h2 id="motivation-the-cost-of-recursive-summarization"&gt;Motivation: the cost of recursive summarization&lt;/h2&gt;
-
-&lt;p&gt;For language models to effectively assist with increasingly complex tasks such as software development, they must be able to interact with us over hundreds or even thousands of steps. For such long tasks, it is impractical to keep the history of the entire interaction in context. The heuristic approach used so far has been summary generation, sometimes called context compaction. For example, Cursor’s latest model composer 2.5 uses compaction during training for improved performance (&lt;a href="https://cursor.com/blog/self-summarization"&gt;Cassano et al., 2026&lt;/a&gt;). Alongside composer, Grandcode (&lt;a href="https://arxiv.org/abs/2604.02721"&gt;DeepReinforce et al., 2026&lt;/a&gt;), the first system to consistently beat all human competitors in online coding competitions, despite using one of the newest efficient attention models (Qwen 3.5-397B),&lt;sup id="fnref:efficientattn"&gt;&lt;a href="#fn:efficientattn" class="footnote"&gt;&lt;font size="-1"&gt;1&lt;/font&gt;&lt;/a&gt;&lt;/sup&gt; still found it necessary to employ context summarization.&lt;/p&gt;
-
-&lt;p&gt;But compaction has a problem. Despite seemingly low performance gaps in benchmarks, model servers like Cursor continue to recommend that users avoid compaction with their coding assistants in the middle of a task (&lt;a href="https://cursor.com/blog/continually-improving-agent-harness"&gt;Heule et al., 2026&lt;/a&gt;).&lt;/p&gt;
-
-&lt;p&gt;To understand why, see below the performance over RL fine-tuning of a Context summary model compared to full context models in Combination Lock, a Wordle-like game that allows up to 16 guesses.&lt;sup id="fnref:wordlehard"&gt;&lt;a href="#fn:wordlehard" class="footnote"&gt;&lt;font size="-1"&gt;2&lt;/font&gt;&lt;/a&gt;&lt;/sup&gt; Though both model types improve over the course of training, the summary model never closes the gap.&lt;/p&gt;
-
-&lt;p class="abbel-fig abbel-fig--chart-sm"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/Average attempts to guess target word context summaries.png" alt=""&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/Average%20attempts%20to%20guess%20target%20word%20context%20summaries.png" alt="Average attempts to guess target word with context summary vs full context policies over training" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 2: Average attempts to guess the target word on Combination Lock over RL fine-tuning (lower is better). Context-summary policies improve with training but do not close the gap to full-context policies.&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;p&gt;Making models self-summarize while completing a task increases the complexity of the learning problem. While this could typically be addressed by training with more data, the performance degradation observed in real world interactive settings likely arises from the difficulty we have in creating and using human simulators effectively to generate high quality training environments (&lt;a href="https://jessylin.com/2025/07/10/user-simulators-1/"&gt;Lin et al., 2025&lt;/a&gt;, &lt;a href="https://nickatomlin.github.io/blog/user-simulators-2.html"&gt;Tomlin et al., 2025&lt;/a&gt;). Thus, the better you can learn to summarize on the limited and messy multiturn interaction trajectories you can collect, the better off your model will be for downstream users.&lt;/p&gt;
-
-&lt;h2 id="abbel-acting-through-belief-bottlenecks"&gt;ABBEL: acting through belief bottlenecks&lt;/h2&gt;
-
-&lt;p class="abbel-fig abbel-fig--wide-90"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/ABBEL belief grading diagram.png" alt=""&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/ABBEL%20belief%20grading%20diagram.png" alt="ABBEL belief grading diagram" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 3: Autoencoder-inspired belief grading. The model encodes prior belief, action and observation (b&lt;sub&gt;t&lt;/sub&gt;, a&lt;sub&gt;t&lt;/sub&gt;, o&lt;sub&gt;t&lt;/sub&gt;) into posterior belief b&lt;sub&gt;t+1&lt;/sub&gt; and is rewarded for how well select information from the history can be reconstructed from that belief.&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;p&gt;To address poor learning efficiency, we isolate the summary generation task. Drawing inspiration from recursive Bayesian estimation, we formulate summaries as belief states, which we periodically prompt the model to update based on new information.&lt;sup id="fnref:videoabbelslow"&gt;&lt;a href="#fn:videoabbelslow" class="footnote"&gt;&lt;font size="-1"&gt;3&lt;/font&gt;&lt;/a&gt;&lt;/sup&gt;&lt;/p&gt;
-
-&lt;div class="abbel-fig abbel-fig--video"&gt;
-  &lt;div class="abbel-frames is-playing" id="abbel-frames" data-frame-count="16" data-frame-prefix="https://bair.berkeley.edu/static/blog/abbel/frames/frame_" data-interval="1300"&gt;
-    &lt;div class="abbel-frames__stage" role="button" tabindex="0" aria-label="Pause or advance ABBEL overview frame"&gt;
-      &lt;img id="abbel-frames-img" src="https://bair.berkeley.edu/static/blog/abbel/frames/frame_00.png" alt="ABBEL overview animation frame" /&gt;
-      &lt;!-- &lt;span class="abbel-frames__hint"&gt;Click to pause&lt;/span&gt; --&gt;
-    &lt;/div&gt;
-    &lt;div class="abbel-frames__controls"&gt;
-      &lt;button type="button" class="abbel-frames__prev" id="abbel-frames-prev" aria-label="Previous frame"&gt;‹ Prev&lt;/button&gt;
-      &lt;button type="button" id="abbel-frames-play" aria-pressed="true" aria-label="Play or pause animation"&gt;Pause&lt;/button&gt;
-      &lt;button type="button" class="abbel-frames__next" id="abbel-frames-next" aria-label="Next frame"&gt;Next ›&lt;/button&gt;
-      &lt;span class="abbel-frames__meta" id="abbel-frames-meta"&gt;1 / 16&lt;/span&gt;
-    &lt;/div&gt;
-    &lt;div class="abbel-frames__dots" id="abbel-frames-dots" aria-hidden="true"&gt;&lt;/div&gt;
-  &lt;/div&gt;
-  &lt;i class="abbel-fig-cap"&gt;Figure 4: ABBEL rollout. Belief updates from the latest observation alternate with action selection conditioned only on the current posterior belief.&lt;/i&gt;
-&lt;/div&gt;
-
-&lt;h3 id="belief-grading"&gt;Belief grading&lt;/h3&gt;
-
-&lt;p&gt;We then extract and supervise the contents of the belief states (Figure 3, Belief Grading). Belief grading can be thought of as adding an auxiliary RL task, using heuristics designed to capture what makes a good belief as the reward. An example heuristic for coding could be shorter is better, but closer to being able to reconstruct the git diff is also better, so balancing these would yield a good belief. In domains where good heuristics are hard to define, we propose a general autoencoding-inspired grading function, which treats the current language model π&lt;sub&gt;θ&lt;/sub&gt; as both encoder and decoder of information from
-the history, and the belief states as the codes. We grade each belief b&lt;sub&gt;t+1&lt;/sub&gt; by how well it can be used by the current model π&lt;sub&gt;θ&lt;/sub&gt; to reconstruct the most recent observation o&lt;sub&gt;t&lt;/sub&gt;:&lt;/p&gt;
-
-&lt;p class="abbel-fig abbel-fig--equation"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/Belief grading equation.png" alt="Eq. 1"&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/Belief%20grading%20equation.png" alt="Eq. 1: Reconstruction grading objective" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Eq. 1: Reconstruction grading objective. Here b&lt;sub&gt;t+1&lt;/sub&gt; is the updated belief, o&lt;sub&gt;t&lt;/sub&gt; the latest observation, a&lt;sub&gt;t&lt;/sub&gt; the action just taken, b&lt;sub&gt;t&lt;/sub&gt; the prior belief, p&lt;sub&gt;I&lt;/sub&gt; the task prompt, and π&lt;sub&gt;θ&lt;/sub&gt; the current model. Higher grades reward beliefs that retain information needed to decode the latest observation.&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;h2 id="what-do-we-gain-by-grading-beliefs"&gt;What do we gain by grading beliefs?&lt;/h2&gt;
-
-&lt;h3 id="collaborative-coding-on-collabbench"&gt;Collaborative coding on CollabBench&lt;/h3&gt;
-
-&lt;p&gt;We demonstrate the utility of belief grading in our motivating domain of human-driven assistive coding, with the CollabBench environment from Sweet-RL (&lt;a href="https://arxiv.org/pdf/2503.15478"&gt;Zhou et al., 2025&lt;/a&gt;).&lt;/p&gt;
-
-&lt;p class="abbel-fig abbel-fig--portrait"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/Collabbench.png" alt=""&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/Collabbench.png" alt="CollabBench collaborative coding environment" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 5: CollabBench collaborative coding environment. The agent asks clarifying questions, then submits a function scored against hidden unit tests.&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;p&gt;We see that with the general reconstruction-based belief grading function we reduce the performance gap from full context models by about 50%, and train in 50% fewer steps compared to training models to summarize without belief grading (no BG). After training, ABBEL still uses significantly less memory than the full context setting, as measured by the peak context token length (Peak Tokens).&lt;/p&gt;
-
-&lt;div class="abbel-fig abbel-fig--table"&gt;
-&lt;div class="abbel-table-wrap"&gt;
-&lt;table class="abbel-table"&gt;
-  &lt;thead&gt;
-    &lt;tr&gt;
-      &lt;th&gt;Model&lt;/th&gt;
-      &lt;th&gt;Test Pass Rate ↑&lt;/th&gt;
-      &lt;th&gt;Success Rate ↑&lt;/th&gt;
-      &lt;th&gt;Peak Tokens × 10² ↓&lt;/th&gt;
-      &lt;th&gt;Training Steps ↓&lt;/th&gt;
-    &lt;/tr&gt;
-  &lt;/thead&gt;
-  &lt;tbody&gt;
-    &lt;tr class="abbel-baseline"&gt;
-      &lt;td&gt;Full Context&lt;/td&gt;
-      &lt;td&gt;0.52±0.02&lt;/td&gt;
-      &lt;td&gt;0.39±0.02&lt;/td&gt;
-      &lt;td&gt;14.08±0.55&lt;/td&gt;
-      &lt;td&gt;100&lt;/td&gt;
-    &lt;/tr&gt;
-    &lt;tr&gt;
-      &lt;td&gt;ABBEL (no BG)&lt;/td&gt;
-      &lt;td&gt;0.46±0.02&lt;/td&gt;
-      &lt;td&gt;0.31±0.02&lt;/td&gt;
-      &lt;td&gt;4.20±0.37&lt;/td&gt;
-      &lt;td&gt;100&lt;/td&gt;
-    &lt;/tr&gt;
-    &lt;tr&gt;
-      &lt;td&gt;ABBEL-rec-BG&lt;/td&gt;
-      &lt;td&gt;0.48±0.01&lt;/td&gt;
-      &lt;td&gt;0.36±0.01&lt;/td&gt;
-      &lt;td&gt;6.01±0.33&lt;/td&gt;
-      &lt;td&gt;50&lt;/td&gt;
-    &lt;/tr&gt;
-  &lt;/tbody&gt;
-&lt;/table&gt;
-&lt;/div&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 6: CollabBench results. With reconstruction belief grading, ABBEL-rec-BG recovers about half the gap to full context while using fewer peak tokens, and trains in 50 steps instead of 100.&lt;/i&gt;
-&lt;/div&gt;
-
-&lt;h3 id="combination-lock"&gt;Combination Lock&lt;/h3&gt;
-
-&lt;p&gt;Additionally, in CombinationLock, we demonstrate that ABBEL with a belief grader which leverages domain knowledge (by computing useful statistics over the history and checking that they can be reconstructed from the belief state), enables even higher learning efficiency than full context (FULL CTX) models.&lt;/p&gt;
-
-&lt;p class="abbel-fig abbel-fig--chart-sm"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/Average Attempts to guess target word ABBEL.png" alt=""&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/Average%20Attempts%20to%20guess%20target%20word%20ABBEL.png" alt="Average Attempts to guess target word ABBEL" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 7: Average attempts to guess the target word on Combination Lock (lower is better). With domain-knowledge belief grading, ABBEL approaches or exceeds FULL CTX in this setting; without belief grading, learning is slower.&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;h3 id="multi-objective-question-answering"&gt;Multi-objective question answering&lt;/h3&gt;
-
-&lt;p&gt;In a third environment, multi-objective question answering (from MEM1 &lt;a href="https://arxiv.org/pdf/2512.24601"&gt;Zhang et al., 2025&lt;/a&gt;, a recent work which performed end-to-end optimization in a modified version of typical recursive summarization), we demonstrate the utility of isolating belief states from reasoning, by showing that a Peak Belief length Penalty (more details in paper) significantly reduces memory usage with minimal performance degradation, unlike is commonly observed when penalizing reasoning lengths (&lt;a href="https://proceedings.neurips.cc/paper_files/paper/2025/file/579b5b84311e122584dedab1d3b7613f-Paper-Conference.pdf"&gt;Arora et al., 2025&lt;/a&gt;).&lt;/p&gt;
-
-&lt;p class="abbel-fig abbel-fig--wide-lg"&gt;
-&lt;!-- PRODUCTION: &lt;img src="https://bair.berkeley.edu/static/blog/abbel/Performance and memory usage in multi QA.png" alt=""&gt;&lt;br&gt; --&gt;
-&lt;img src="https://bair.berkeley.edu/static/blog/abbel/Performance%20and%20memory%20usage%20in%20multi%20QA.png" alt="Performance and memory usage in multi QA" /&gt;
-&lt;i class="abbel-fig-cap"&gt;Figure 8: Exact-match score and peak memory versus number of objectives in multi-objective QA. ABBEL with a peak belief penalty (PBP) maintains comparable performance while using less memory than MEM1 and ABBEL without PBP in this evaluation.&lt;/i&gt;
-&lt;/p&gt;
-
-&lt;h2 id="related-work"&gt;Related work&lt;/h2&gt;
-&lt;p&gt;Alternative solutions to managing long contexts involve different tradeoffs, and are worth considering depending on the requirements of a deployed system. Context compression methods generate dense representations which, while computationally efficient, sacrifice human-understandability (&lt;a href="https://arxiv.org/abs/2604.09852"&gt;Kontonis et al., 2026&lt;/a&gt;, &lt;a href="https://arxiv.org/pdf/2506.06266"&gt;Eyuboglu et al., 2025&lt;/a&gt;, &lt;a href="https://arxiv.org/pdf/2510.19732"&gt;Gupta et al., 2025&lt;/a&gt;, &lt;a href="https://arxiv.org/pdf/2305.14788"&gt;Chevalier et al., 2023&lt;/a&gt;, &lt;a href="https://aclanthology.org/2025.acl-long.241.pdf"&gt;Deng et al., 2025&lt;/a&gt;, &lt;a href="https://proceedings.neurips.cc/paper_files/paper/2025/file/1c93b738747776f9d3fdd077a5a07114-Paper-Conference.pdf"&gt;Deng et al., 2025&lt;/a&gt;, &lt;a href="https://arxiv.org/abs/2207.06881"&gt;Bulatov et al., 2022&lt;/a&gt;). Hand-designed summarization prompts (&lt;a href="https://arxiv.org/pdf/2407.16741"&gt;Wang et al., 2025&lt;/a&gt;, &lt;a href="https://github.com/aorwall/moatless-tools"&gt;Örwall et al., 2025&lt;/a&gt;, &lt;a href="https://arxiv.org/pdf/2504.01848"&gt;Starace et al., 2025&lt;/a&gt;) and pruning strategies (&lt;a href="https://arxiv.org/pdf/2310.06839"&gt;Jiang et al., 2024&lt;/a&gt;) specific to target environments require expert human knowledge and don’t allow an agent to learn what to remember as part of its decision-making strategy. Methods that process long contexts into an external memory store (&lt;a href="https://arxiv.org/pdf/2310.08560"&gt;Packer et al., 2023&lt;/a&gt;, &lt;a href="https://arxiv.org/pdf/2502.12110"&gt;Xu et al., 2025&lt;/a&gt;) for the agents or subagents to query (&lt;a href="https://arxiv.org/pdf/2512.24601"&gt;Zhang et al., 2025&lt;/a&gt;) are complementary, as they may benefit from better next context creation through summarization training. We would like to point out some exciting works in the space of general recursive summarization focused on math (&lt;a href="https://arxiv.org/pdf/2602.03773"&gt;Wu et al., 2026&lt;/a&gt;), reasoning with belief generation (&lt;a href="https://arxiv.org/pdf/2506.15841"&gt;Zhou et al., 2025&lt;/a&gt;), competitive coding with a distilled summarization module using similar autoencoding objectives to our general belief grader (&lt;a href="https://arxiv.org/abs/2604.02721"&gt;DeepReinforce et al., 2026&lt;/a&gt;), and adding continuous features to summaries (&lt;a href="https://arxiv.org/abs/2604.09852"&gt;Kontonis et al., 2026&lt;/a&gt;).&lt;/p&gt;
-
-&lt;h2 id="whats-next-for-better-memory"&gt;What’s next for better memory?&lt;/h2&gt;
-&lt;p&gt;Many more possibilities are enabled through using explicit belief states as information bottlenecks for multi-step interaction. You could reward actions based on their effect on the belief state to guide exploration, transmit the explicit belief states for better communication between agents, or even improve user controllability by directly modifying the memories on which the agents’ decisions are based.&lt;/p&gt;
-
-&lt;p&gt;Some forms of information, e.g., what a person looks like, are not represented well by text alone. A continuously learning system will also have to capture such information. Additionally, if we want a system to learn to communicate in a brand new language or to play a brand new game better than any person in the world, the skills accumulated over the lifetime of conversations or games must be stored in a very compressed form, essentially taking on the role of the weights of the model itself.&lt;/p&gt;
-
-&lt;p&gt;More powerful systems will likely utilize a combination of multiple forms of memory, where the contents of the context may correspond to working memory while other approaches are used for short and long-term memory. How to instantiate these other forms of memory, for instance via test-time training, adapter memories, continuous context memories, or some combination thereof, presents an exciting challenge.&lt;/p&gt;
-
-&lt;h2 id="acknowledgements"&gt;Acknowledgements&lt;/h2&gt;
-
-&lt;div class="abbel-ack"&gt;
-
-Acknowledgements: We would like to thank &lt;a href="https://www.alanesuhr.com/"&gt;Alane Suhr&lt;/a&gt; and &lt;a href="https://kartikgo.github.io/"&gt;Kartik Goyal&lt;/a&gt; for advising this research as well as &lt;a href="https://ethanm88.github.io/"&gt;Ethan Mendes&lt;/a&gt;, &lt;a href="https://davidhe137.github.io/"&gt;David He&lt;/a&gt;, &lt;a href="https://praeclarumjj3.github.io/"&gt;Jitesh Jain&lt;/a&gt;, and &lt;a href="https://nickatomlin.github.io/"&gt;Nicholas Tomlin&lt;/a&gt; for comments on early drafts of this post. We would like to thank the MEM1 authors for their email correspondence and for sharing private reviewer feedback which we found particularly insightful.
-
-&lt;/div&gt;
-
-&lt;hr /&gt;
-
-&lt;h2 id="citation"&gt;Citation&lt;/h2&gt;
-
-&lt;p&gt;If abbel was inspiring for your future work, please cite us with this! And here is some &lt;a href="https://jakob-bjorner.github.io/abbel-advice.html"&gt;advice&lt;/a&gt; for doing similar research!&lt;/p&gt;
-&lt;div class="language-bibtex highlighter-rouge"&gt;&lt;div class="highlight"&gt;&lt;pre class="highlight"&gt;&lt;code&gt;&lt;span class="nc"&gt;@misc&lt;/span&gt;&lt;span class="p"&gt;{&lt;/span&gt;&lt;span class="nl"&gt;lidayan2026abbellearningnaturallanguagebelief&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-      &lt;span class="na"&gt;title&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{ABBEL: Learning Natural-Language Belief States for Memory-Efficient Interaction}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; 
-      &lt;span class="na"&gt;author&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{Aly Lidayan and Jakob Bjorner and Satvik Golechha and Kartik Goyal and Alane Suhr}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-      &lt;span class="na"&gt;year&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{2026}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-      &lt;span class="na"&gt;eprint&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{2512.20111}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-      &lt;span class="na"&gt;archivePrefix&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{arXiv}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-      &lt;span class="na"&gt;primaryClass&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{cs.CL}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-      &lt;span class="na"&gt;url&lt;/span&gt;&lt;span class="p"&gt;=&lt;/span&gt;&lt;span class="s"&gt;{https://arxiv.org/abs/2512.20111}&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; 
-&lt;span class="p"&gt;}&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;hr /&gt;
-
-&lt;div class="footnotes abbel-footnotes" style="font-size: 0.8em; color: #888; font-style: italic; margin: 1em 0;"&gt;
-  &lt;ol&gt;
-    &lt;li id="fn:efficientattn"&gt;
-      &lt;p&gt;
-        With newer models the number of tokens till 50% compute spend is on attention gets much larger than 25K. Interleaving linear attention alternatives with full attention as is done with gpt-oss and DeepSeekv4, results in massive flops reductions for the attention computation. For example with DeepSeekv4-Pro (1.6T A49B) it requires nearly 450 thousand tokens to reach the 50% tradeoff point. Grandcode uses Qwen-3.5-397B-A17B a model which hits 50% FLOPs for attention at ~150 thousand tokens.
-        &lt;a href="#fnref:efficientattn" class="reversefootnote"&gt;↩&lt;/a&gt;
-      &lt;/p&gt;
-    &lt;/li&gt;
-    &lt;li id="fn:wordlehard"&gt;
-      &lt;p&gt;
-        This setting is technically solvable with much more computationally effective tools, but serves as a flexible test bed to study properties of recursive summarization. &lt;a href="https://wordle-page.s3.amazonaws.com/assets/Wordle_Paper_Final.pdf"&gt;Bertsimas et al., 2022&lt;/a&gt;, showed that an exact solution for the wordle game instantiated with the original vocabulary of the javascript game can be found with dynamic programming, but evidently the general formulation of wordle as a guessing game on K letters with L attempts and some dictionary of valid words and correct words D is NP hard to determine the minimal number of moves required.
-        &lt;a href="#fnref:wordlehard" class="reversefootnote"&gt;↩&lt;/a&gt;
-      &lt;/p&gt;
-    &lt;/li&gt;
-    &lt;li id="fn:videoabbelslow"&gt;
-      &lt;p&gt;
-        In practice there is an O(N/K) overhead cost for summary. N is the total number of actions. K is the number of actions till summarization is triggered. This is necessarily true for any summary approach. For ease of illustration this gif uses K = 1. In our experiments, to put more emphasis on summarization weaknesses we also use K=1. In practice overhead is small as K can be chosen to be near the efficient hardware limit.
-        &lt;a href="#fnref:videoabbelslow" class="reversefootnote"&gt;↩&lt;/a&gt;
-      &lt;/p&gt;
-    &lt;/li&gt;
-  &lt;/ol&gt;
-&lt;/div&gt;
-&lt;hr /&gt;
-
-&lt;script&gt;
-(function () {
-  var root = document.getElementById('abbel-frames');
-  if (!root) return;
-  var count = parseInt(root.getAttribute('data-frame-count') || '15', 10);
-  var prefix = root.getAttribute('data-frame-prefix') || 'https://bair.berkeley.edu/static/blog/abbel/frames/frame_';
-  var intervalMs = parseInt(root.getAttribute('data-interval') || '1300', 10);
-  var img = document.getElementById('abbel-frames-img');
-  var meta = document.getElementById('abbel-frames-meta');
-  var dots = document.getElementById('abbel-frames-dots');
-  var btnPrev = document.getElementById('abbel-frames-prev');
-  var btnNext = document.getElementById('abbel-frames-next');
-  var btnPlay = document.getElementById('abbel-frames-play');
-  var stage = root.querySelector('.abbel-frames__stage');
-  var hint = root.querySelector('.abbel-frames__hint');
-  var i = 0;
-  var playing = false;
-  var timer = null;
-  var urls = [];
-  for (var n = 0; n &lt; count; n++) {
-    urls.push(prefix + (n &lt; 10 ? '0' + n : '' + n) + '.png');
-  }
-  urls.forEach(function (u) { var im = new Image(); im.src = u; });
-  if (dots) {
-    for (var d = 0; d &lt; count; d++) {
-      (function (idx) {
-        var b = document.createElement('button');
-        b.type = 'button';
-        b.setAttribute('aria-label', 'Go to frame ' + (idx + 1));
-        b.addEventListener('click', function (e) {
-          e.stopPropagation();
-          stop();
-          show(idx);
-        });
-        dots.appendChild(b);
-      })(d);
-    }
-  }
-  function setHint(text) {
-    if (hint) hint.textContent = text;
-  }
-  function show(idx) {
-    i = (idx + count) % count;
-    img.src = urls[i];
-    if (meta) meta.textContent = (i + 1) + ' / ' + count;
-    if (dots) {
-      var kids = dots.children;
-      for (var k = 0; k &lt; kids.length; k++) {
-        if (k === i) kids[k].setAttribute('aria-current', 'true');
-        else kids[k].removeAttribute('aria-current');
-      }
-    }
-  }
-  function stop() {
-    playing = false;
-    if (timer) { clearInterval(timer); timer = null; }
-    root.classList.remove('is-playing');
-    root.classList.add('is-paused');
-    if (btnPlay) {
-      btnPlay.textContent = 'Play';
-      btnPlay.setAttribute('aria-pressed', 'false');
-    }
-    //setHint('Click to advance'); not pretty text, and functionality is clear already
-  }
-  function start() {
-    playing = true;
-    root.classList.add('is-playing');
-    root.classList.remove('is-paused');
-    if (btnPlay) {
-      btnPlay.textContent = 'Pause';
-      btnPlay.setAttribute('aria-pressed', 'true');
-    }
-    //setHint('Click to pause');
-    if (timer) clearInterval(timer);
-    timer = setInterval(function () { show(i + 1); }, intervalMs);
-  }
-  function advance() {
-    if (playing) { stop(); return; }
-    stop();
-    show(i + 1);
-  }
-  function back() { stop(); show(i - 1); }
-  if (stage) {
-    stage.addEventListener('click', advance);
-    stage.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); advance(); }
-      if (e.key === 'ArrowRight') { e.preventDefault(); advance(); }
-      if (e.key === 'ArrowLeft') { e.preventDefault(); back(); }
-    });
-  }
-  if (btnNext) btnNext.addEventListener('click', function () { stop(); show(i + 1); });
-  if (btnPrev) btnPrev.addEventListener('click', back);
-  if (btnPlay) btnPlay.addEventListener('click', function () {
-    if (playing) stop(); else start();
-  });
-  show(0);
-  // Autoplay like a GIF: start once the first frame is ready, and again when scrolled into view
-  function kickoff() {
-    if (!playing) start();
-  }
-  if (img.complete) kickoff();
-  else img.addEventListener('load', kickoff, { once: true });
-  if ('IntersectionObserver' in window) {
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (e) {
-        if (e.isIntersecting) kickoff();
-      });
-    }, { threshold: 0.35 });
-    io.observe(root);
-  }
-})();
-&lt;/script&gt;
-
-</description>
-      <guid isPermaLink="true">https://bair.berkeley.edu/blog/2026/07/26/abbel/</guid>
-      <pubDate>Sun, 26 Jul 2026 02:00:00 -0700</pubDate>
     </item>
   </channel>
 </rss>
