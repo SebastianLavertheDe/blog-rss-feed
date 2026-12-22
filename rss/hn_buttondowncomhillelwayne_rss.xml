@@ -5,7 +5,106 @@
     <link>https://buttondown.com/hillelwayne</link>
     <description>&lt;!-- buttondown-editor-mode: fancy --&gt;&lt;p&gt;Hi, I'm Hillel. This is the newsletter version of &lt;a target="_blank" rel="noopener noreferrer nofollow" href="https://www.hillelwayne.com"&gt;my website&lt;/a&gt;. I post all website updates here. I also post weekly content just for the newsletter, on topics like&lt;/p&gt;&lt;ul&gt;&lt;li&gt;&lt;p&gt;Formal Methods&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Software History and Culture&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;Fringetech and exotic tooling&lt;/p&gt;&lt;/li&gt;&lt;li&gt;&lt;p&gt;The philosophy and theory of software engineering&lt;/p&gt;&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;You can see the archive of all public essays &lt;a target="_blank" rel="noopener noreferrer nofollow" href="https://buttondown.email/hillelwayne/archive/"&gt;here&lt;/a&gt;.&lt;/p&gt;</description>
     <language>en</language>
-    <lastBuildDate>Tue, 22 Dec 2026 11:12:00 +0000</lastBuildDate>
+    <lastBuildDate>Tue, 22 Dec 2026 18:59:36 +0000</lastBuildDate>
+    <item>
+      <title>My challenge to everyone making TLA+ model checkers</title>
+      <link>https://buttondown.com/hillelwayne/archive/my-challenge-to-everyone-making-tla-model-checkers/</link>
+      <description>&lt;blockquote&gt;
+&lt;p&gt;&lt;em&gt;Sir, another vibe-coded TLA+ model checker has appeared&lt;/em&gt; —&lt;a href="https://ahelwer.ca/" target="_blank"&gt;Andrew Helwer&lt;/a&gt;, every three days now&lt;/p&gt;
+&lt;/blockquote&gt;
+&lt;p&gt;At the beginning of 2026, there were two TLA+ model checkers: TLC (the official one bundled with the tools) and Apalache.&lt;/p&gt;
+&lt;p&gt;As of one week before the end of 2026, &lt;a href="https://gist.github.com/hwayne/5a5112d244b9912b98ba3e17347be9de" target="_blank"&gt;there are 22 TLA+ model checkers&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;Many of them are claiming to check specs 100x faster than TLC, with &lt;a href="https://praveenperera.com/blog/tla-model-checking-4600x-faster-on-a-gpu/" target="_blank"&gt;one claiming 4,500x&lt;/a&gt;.&lt;sup id="fnref:warpspec"&gt;&lt;a class="footnote-ref" href="#fn:warpspec"&gt;1&lt;/a&gt;&lt;/sup&gt; I'm not surprised by these numbers. TLC is a Java program from 1997, and while an enormous amount of work has been put into optimizing it, agents are &lt;em&gt;very&lt;/em&gt; good at hill-climbing on performance.&lt;/p&gt;
+&lt;p&gt;Hill-climbing is only possible if you know the new checker is &lt;em&gt;correct&lt;/em&gt;. To vet correctness, the agents are &lt;a href="https://en.wikipedia.org/wiki/Differential_testing" target="_blank"&gt;differential testing&lt;/a&gt; their results against TLC on the same spec. And this makes all of the new checkers mostly uninteresting to me, because they can only do what TLC does &lt;em&gt;faster&lt;/em&gt;.&lt;sup id="fnref:lies"&gt;&lt;a class="footnote-ref" href="#fn:lies"&gt;2&lt;/a&gt;&lt;/sup&gt; They can't handle TLA+ features that &lt;em&gt;can't&lt;/em&gt; be checked by TLC, which is a lot more than you'd think!&lt;/p&gt;
+&lt;p&gt;If you're writing a new TLA+ model checker, my challenge to you is to expand the frontier of what we can check and try implementing one of these unsupported features below.&lt;/p&gt;
+&lt;h3&gt;&lt;code&gt;\EE&lt;/code&gt;&lt;/h3&gt;
+&lt;p&gt;This is the feature I'm most interested in, and possibly the hardest.&lt;/p&gt;
+&lt;p&gt;&lt;a href="https://www.hillelwayne.com/post/refinement/" target="_blank"&gt;Refinement&lt;/a&gt; is proving that every trace of one specification is also a valid trace of another specification. Here's how you write it in TLA+:&lt;/p&gt;
+&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;VARIABLES xhist, bar
+
+\* ...
+
+Abstract == INSTANCE Abstract 
+            WITH   x &amp;lt;- Last(xhist), 
+                 foo &amp;lt;- bar
+
+THEOREM Spec =&amp;gt; Abstract!Spec
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+
+&lt;p&gt;This says that if you take &lt;code&gt;Last(xhist)&lt;/code&gt; and &lt;code&gt;bar&lt;/code&gt; from the current spec and use those to replace &lt;code&gt;x&lt;/code&gt; and &lt;code&gt;foo&lt;/code&gt; in the abstract spec, then every trace of the current spec is a trace of the abstract spec. Notice this requires you to fully express the &lt;strong&gt;refinement mapping&lt;/strong&gt; between the two specifications. With &lt;code&gt;\EE&lt;/code&gt;, we could instead write this:&lt;/p&gt;
+&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;Abstract(foo) == INSTANCE Abstract 
+                 WITH x &amp;lt;- Last(xhist)
+
+THEOREM Spec =&amp;gt; \EE foo : Abstract(foo)!Spec
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+
+&lt;p&gt;This says that you can find some sequence of values for &lt;code&gt;foo&lt;/code&gt; such that the implementation refines the abstraction. In other words, the implementation refines the abstraction &lt;em&gt;if we ignore &lt;code&gt;foo&lt;/code&gt;&lt;/em&gt;.&lt;sup id="fnref:1"&gt;&lt;a class="footnote-ref" href="#fn:1"&gt;3&lt;/a&gt;&lt;/sup&gt; This opens up a lot of really cool use cases! We could refine only part of a larger system, to have an abstract "interaction spec" and several detailed "component" specs. It lets us add verification machinery, like auxiliary variables and monitors, to abstract specs without needing to reimplement them in the refinements. It lets us model and work with encapsulation and private variables. &lt;/p&gt;
+&lt;p&gt;I assume it must be a computational nightmare to check, which is why TLC doesn't have it, but if you're advertising 100x speedups then you can afford a 50x slowdown on one really cool feature.&lt;/p&gt;
+&lt;h3&gt;&lt;code&gt;-+-&amp;gt;&lt;/code&gt;&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;F -+-&amp;gt; G&lt;/code&gt; says that G is true at least one state longer than F is true. It's a pretty obscure operator and doesn't show up much outside of Lamport's book &lt;a href="https://lamport.azurewebsites.net/tla/book.html" target="_blank"&gt;Specifying Systems&lt;/a&gt;. Lamport notes that it would be useful for expressing open temporal specifications and differentiating &lt;a href="https://www.hillelwayne.com/post/world-vs-machine/" target="_blank"&gt;machines from environments&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;If you try to support this, keep in mind that:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;code&gt;-+-&amp;gt;&lt;/code&gt; is defined between &lt;em&gt;temporal formulas&lt;/em&gt;, so &lt;code&gt;F -+-&amp;gt; []&amp;lt;&amp;gt;G&lt;/code&gt; is valid too.&lt;/li&gt;
+&lt;li&gt;It doesn't "reactivate" if F toggles between false and true, which is why it can't be replaced with &lt;code&gt;[][F =&amp;gt; G']_v&lt;/code&gt;.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;h3&gt;Reals and Real Time&lt;/h3&gt;
+&lt;p&gt;&lt;a href="https://github.com/tlaplus/tlaplus/blob/master/tlatools/org.lamport.tlatools/src/tla2sany/StandardModules/Reals.tla" target="_blank"&gt;Real numbers&lt;/a&gt; are part of TLA+'s semantics, and &lt;code&gt;1.2 / 3.5&lt;/code&gt; will pass the syntax checker, but TLC can't work with it. This is kind of a problem for automatically translating code to TLA+, since the only numbers you can use are integers.All sorts of great stuff like that.&lt;/p&gt;
+&lt;p&gt;Even if you do support reals, you're going to have a problem with people who want &lt;em&gt;floating points&lt;/em&gt;, and then you have to go through the headache of reimplementing IEEE 754 in TLA+. This, at least, can be done at the library level.&lt;/p&gt;
+&lt;p&gt;TLA+ also has a &lt;a href="https://github.com/tlaplus/tlaplus/blob/master/tlatools/org.lamport.tlatools/src/tla2sany/StandardModules/RealTime.tla" target="_blank"&gt;real-time module&lt;/a&gt; in the standard modules that lets you express constraints like X should happen within five seconds of Y. This would open up better real-time properties and bounded liveness.&lt;/p&gt;
+&lt;p&gt;Expect both real numbers and real-time specs to explode your state space.&lt;/p&gt;
+&lt;h3&gt;Expanded range of "normal equations"&lt;/h3&gt;
+&lt;p&gt;There are some forms of equations that are similar to ones that TLC can check, but that TLC can't check.&lt;/p&gt;
+&lt;p&gt;For example, &lt;code&gt;[]&amp;lt;&amp;gt;&amp;lt;&amp;lt;A&amp;gt;&amp;gt;_v&lt;/code&gt; is the property "every trace will have an infinite number of A actions that change the value of v". TLC can handle that just fine! It &lt;em&gt;can't&lt;/em&gt; handle &lt;code&gt;&amp;lt;&amp;gt;&amp;lt;&amp;lt;A&amp;gt;&amp;gt;_v&lt;/code&gt;, the property "every trace has &lt;em&gt;at least one&lt;/em&gt; A action that changes v". There's no reason, aside from developer opportunity cost, that it couldn't be checked!&lt;/p&gt;
+&lt;p&gt;Another example:&lt;/p&gt;
+&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;Fine == [][counter' &amp;gt;= counter]_vars
+Nope == OnlyIncConf =&amp;gt; [][counter' &amp;gt;= counter]_vars
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+
+&lt;p&gt;&lt;code&gt;Fine&lt;/code&gt; says that &lt;code&gt;counter&lt;/code&gt; can only increase, not decrease. &lt;code&gt;Nope&lt;/code&gt; says that, &lt;em&gt;if &lt;code&gt;OnlyIncConf&lt;/code&gt; is true in the initial state&lt;/em&gt;, &lt;code&gt;counter&lt;/code&gt; can only increase. TLC can check &lt;code&gt;Fine&lt;/code&gt; but not &lt;code&gt;Nope&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Some actions are also inexpressible:&lt;/p&gt;
+&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;Fine ==
+    /\ x' = x + 1
+    /\ x' &amp;gt; x
+
+Nope ==
+    /\ x' &amp;gt; x
+    /\ x' = x + 1
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
+
+&lt;p&gt;Despite these &lt;a href="https://buttondown.com/hillelwayne/archive/people-get-confused-when-language-implementations" target="_blank"&gt;having the exact same formal meaning&lt;/a&gt;, TLC will crash if it tries to explore &lt;code&gt;Nope&lt;/code&gt;. This puts an unfortunate ordering on the conjuncts.&lt;/p&gt;
+&lt;h3&gt;Andrew's wishlist&lt;/h3&gt;
+&lt;p&gt;Andrew does a lot of very different things with TLA+ than I tend to do, so for completeness, I asked him what he'd like to see in one of the new checkers, and here are the three things he came up with:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;Checking the equation &lt;code&gt;ENABLED Next^+ /\ P&lt;/code&gt;, which would enable checking &lt;a href="https://ahelwer.ca/post/2026-09-26-reachability/" target="_blank"&gt;reachability properties&lt;/a&gt;. Here &lt;code&gt;Next^+&lt;/code&gt; is recursively defined as &lt;code&gt;Next \/ Next \cdot Next^+&lt;/code&gt;. So I guess you'd also have to support action composition and recursive actions.&lt;/li&gt;
+&lt;li&gt;Linting that a fairness formula is machine-closed.&lt;/li&gt;
+&lt;li&gt;&lt;a href="https://github.com/tlaplus/tlaplus/issues/854" target="_blank"&gt;Monotonic data types&lt;/a&gt;. This would be an extension of the model checker as opposed to something already in TLA+.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;While we're adding in model checker extensions, I might as well throw in "liveness checking on symmetry sets" and &lt;a href="https://fizzbee.io/reference/language/symmetry-reduction/#symmetry-module-api-advanced" target="_blank"&gt;ordinal symmetry&lt;/a&gt;.&lt;/p&gt;
+&lt;h3&gt;Features I don't expect anybody to ever successfully implement&lt;/h3&gt;
+&lt;p&gt;Unbounded &lt;code&gt;CHOOSE&lt;/code&gt; and quantifying over infinite sets. These are technically part of the TLA+ specification, but... they're infinite.&lt;/p&gt;
+&lt;hr /&gt;
+&lt;p&gt;I don't think any of these are impossible, and most are quite doable, but I expect they will probably be harder challenges for people making new model checkers. That's because you can't just use "matches TLC" as your correctness criteria.&lt;/p&gt;
+&lt;p&gt;Also, there's not a lot of incentive to implement these features because no existing specs use them and people (except me) aren't going to change their model checker just to get &lt;code&gt;-+-&amp;gt;&lt;/code&gt;.&lt;/p&gt;
+&lt;h2&gt;Bonus: why even bother with model checking?&lt;/h2&gt;
+&lt;p&gt;I've heard a few people tell me model checking is a dead end because the future is all full proofs, baybee! You don't need to grind state spaces when your agent can churn out 5000 lines of TLAPS!&lt;/p&gt;
+&lt;p&gt;We did &lt;a href="https://antithesis.com/blog/2026/verifying-formal-models/" target="_blank"&gt;some experiments at Antithesis&lt;/a&gt; and were able to prove a Raft model with $1200 in API tokens and several hours wall time. The model had 1.6 million states. If we could model-check that in a tenth of a second then we could do 500 rounds of "check-debug-fix" at the cost of delaying our formal proof by &lt;em&gt;one minute&lt;/em&gt;. You can only prove correct things that &lt;em&gt;are&lt;/em&gt; correct, so it's a good idea to check that the spec isn't horribly broken before starting.&lt;/p&gt;
+&lt;div class="footnote"&gt;
+&lt;hr /&gt;
+&lt;ol&gt;
+&lt;li id="fn:warpspec"&gt;
+&lt;p&gt;That's because WarpSpec is, impressively enough, GPU-based. That said, most of the models these checkers benchmark on are a lot simpler than the gnarly ones I've been contracted to work on, and the complexity of the spec plays a huge role in how fast model checking runs. So I don't know if these benchmarks will hold up on "hard" specs.&amp;#160;&lt;a class="footnote-backref" href="#fnref:warpspec" title="Jump back to footnote 1 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:lies"&gt;
+&lt;p&gt;This is only 20% true. Faster model checking is very interesting to me because it reduces the need for the difficult skill of optimizing model runtimes. If we don't need to optimize our specs, we can model things more faithfully. And fast model checking means we can integrate checking into tighter feedback loops, which is a transformative change.&amp;#160;&lt;a class="footnote-backref" href="#fnref:lies" title="Jump back to footnote 2 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;li id="fn:1"&gt;
+&lt;p&gt;More precisely, that we can find a value of &lt;code&gt;foo&lt;/code&gt; for each step of the abstract spec such that the trace of that abstract spec is equivalent to a trace of the implemented spec (modulo stuttering).&amp;#160;&lt;a class="footnote-backref" href="#fnref:1" title="Jump back to footnote 3 in the text"&gt;&amp;#8617;&lt;/a&gt;&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;/div&gt;</description>
+      <guid isPermaLink="true">https://buttondown.com/hillelwayne/archive/my-challenge-to-everyone-making-tla-model-checkers/</guid>
+      <pubDate>Tue, 22 Dec 2026 17:07:43 +0000</pubDate>
+    </item>
     <item>
       <title>Formal Methods Theater</title>
       <link>https://buttondown.com/hillelwayne/archive/formal-methods-theater/</link>
@@ -1338,125 +1437,6 @@ Proposed Solution
 &lt;p&gt;(Food for thought: how do refinement mappings relate to database views?)&lt;/p&gt;</description>
       <guid isPermaLink="true">https://buttondown.com/hillelwayne/archive/refinement-without-specification/</guid>
       <pubDate>Tue, 20 Jan 2026 17:49:07 +0000</pubDate>
-    </item>
-    <item>
-      <title>My Gripes with Prolog</title>
-      <link>https://buttondown.com/hillelwayne/archive/my-gripes-with-prolog/</link>
-      <description>&lt;p&gt;For the next release of &lt;a href="https://leanpub.com/logic/" target="_blank"&gt;Logic for Programmers&lt;/a&gt;, I'm finally adding the sections on Answer Set Programming and Constraint Logic Programming that I TODOd back in version 0.9. And this is making me re-experience some of my pain points with Prolog, which I will gripe about now.  If you want to know more about why Prolog is cool instead, go &lt;a href="https://buttondown.com/hillelwayne/archive/a48fce5b-8a05-4302-b620-9b26f057f145/" target="_blank"&gt;here&lt;/a&gt; or &lt;a href="https://www.metalevel.at/prolog" target="_blank"&gt;here&lt;/a&gt; or &lt;a href="https://ianthehenry.com/posts/drinking-with-datalog/" target="_blank"&gt;here&lt;/a&gt; or &lt;a href="https://logicprogramming.org/" target="_blank"&gt;here&lt;/a&gt;. &lt;/p&gt;
-&lt;h3&gt;No standardized strings&lt;/h3&gt;
-&lt;p&gt;ISO "strings" are just atoms or lists of single-character atoms (or lists of integer character codes). The various implementations of Prolog add custom string operators but they are not cross compatible, so code written with strings in SWI-Prolog will not work in Scryer Prolog. &lt;/p&gt;
-&lt;h3&gt;No functions&lt;/h3&gt;
-&lt;p&gt;Code logic is expressed entirely in &lt;em&gt;rules&lt;/em&gt;, predicates which return true or false for certain values. For example if you wanted to get the length of a Prolog list, you write this:&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;length&lt;/span&gt;&lt;span class="p"&gt;([&lt;/span&gt;&lt;span class="s s-Atom"&gt;a&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;b&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;c&lt;/span&gt;&lt;span class="p"&gt;],&lt;/span&gt; &lt;span class="nv"&gt;Len&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-
-   &lt;span class="nv"&gt;Len&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mf"&gt;3.&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p class="empty-line" style="height:16px; margin:0px !important;"&gt;&lt;/p&gt;
-&lt;p&gt;Now this is pretty cool in that it allows bidirectionality, or running predicates "in reverse". To generate lists of length 3, you can write &lt;code&gt;length(L, 3)&lt;/code&gt;. But it also means that if you want to get the length a list &lt;em&gt;plus one&lt;/em&gt;, you can't do that in one expression, you have to write &lt;code&gt;length(List, Out), X is Out+1&lt;/code&gt;.&lt;/p&gt;
-&lt;p&gt;For a while I thought no functions was necessary evil for bidirectionality, but then I discovered &lt;a href="https://picat-lang.org/" target="_blank"&gt;Picat&lt;/a&gt; has functions and works just fine. That by itself is a reason for me to prefer Picat for my LP needs.&lt;/p&gt;
-&lt;p&gt;(Bidirectionality is a killer feature of Prolog, so it's a shame I so rarely run into situations that use it.)&lt;/p&gt;
-&lt;h3&gt;No standardized collection types besides lists&lt;/h3&gt;
-&lt;p&gt;Aside from atoms (&lt;code&gt;abc&lt;/code&gt;) and numbers, there are two data types:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;Linked lists like &lt;code&gt;[a,b,c,d]&lt;/code&gt;.&lt;/li&gt;
-&lt;li&gt;Compound terms like &lt;code&gt;dog(rex, poodle)&lt;/code&gt;, which &lt;em&gt;seem&lt;/em&gt; like record types but are actually tuples. You can even convert compound terms to linked lists with &lt;code&gt;=..&lt;/code&gt;:&lt;/li&gt;
-&lt;/ul&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nv"&gt;L&lt;/span&gt; &lt;span class="s s-Atom"&gt;=..&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s s-Atom"&gt;a&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;b&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;c&lt;/span&gt;&lt;span class="p"&gt;].&lt;/span&gt;
-   &lt;span class="nv"&gt;L&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="nf"&gt;a&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;b&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;c&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;a&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;b&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nf"&gt;c&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;c&lt;/span&gt;&lt;span class="p"&gt;))&lt;/span&gt; &lt;span class="s s-Atom"&gt;=..&lt;/span&gt; &lt;span class="nv"&gt;L&lt;/span&gt;&lt;span class="p"&gt;.&lt;/span&gt;
-   &lt;span class="nv"&gt;L&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s s-Atom"&gt;a&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;b&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nf"&gt;c&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;c&lt;/span&gt;&lt;span class="p"&gt;)].&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;There's no proper key-value maps or even struct types. Again, this is something that individual distributions can fix (without cross compatibility), but these never feel integrated with the rest of the language. &lt;/p&gt;
-&lt;h3&gt;No boolean values&lt;/h3&gt;
-&lt;p&gt;&lt;code&gt;true&lt;/code&gt; and &lt;code&gt;false&lt;/code&gt; aren't values, they're control flow statements. &lt;code&gt;true&lt;/code&gt; is a noop and &lt;code&gt;false&lt;/code&gt; says that the current search path is a dead end, so backtrack and start again. You can't explicitly store true and false as values, you have to implicitly have them in facts (&lt;code&gt;passed(test)&lt;/code&gt; instead of &lt;code&gt;test.passed? == true&lt;/code&gt;).&lt;/p&gt;
-&lt;p&gt;This hasn't made any tasks impossible, and I can usually find a workaround to whatever I want to do. But I do think it makes things more inconvenient! Sometimes I want to do something dumb like "get all atoms that don't pass at least three of these rules", and that'd be a lot easier if I could shove intermediate results into a sack of booleans. &lt;/p&gt;
-&lt;p&gt;(This is called "&lt;a href="https://en.wikipedia.org/wiki/Negation_as_failure" target="_blank"&gt;Negation as Failure&lt;/a&gt;". I think this might be necessary to make Prolog a Turing complete general programming language. Picat fixes a lot of Prolog's gripes and still has negation as failure. ASP has regular negation but it's not Turing complete.) &lt;/p&gt;
-&lt;h3&gt;Cuts are confusing&lt;/h3&gt;
-&lt;div class="subscribe-form"&gt;&lt;/div&gt;
-&lt;p&gt;Prolog finds solutions through depth first search, and a "cut" (&lt;code&gt;!&lt;/code&gt;) symbol prevents backtracking past a certain point. This is necessary for optimization but can lead to invalid programs. &lt;/p&gt;
-&lt;p&gt;You're not supposed to use cuts if you can avoid it, so I pretended cuts didn't exist. Which is why I was surprised to find that &lt;a href="https://eu.swi-prolog.org/pldoc/doc_for?object=(-%3E)/2" target="_blank"&gt;conditionals&lt;/a&gt; are implemented with cuts. Because cuts are spooky dark magic conditionals &lt;em&gt;sometimes&lt;/em&gt; conditionals work as I expect them to and sometimes leave out valid solutions and I have no idea how to tell which it'll be. Usually I find it safer to just avoid conditionals entirely, which means my code gets a lot longer and messier. &lt;/p&gt;
-&lt;h3&gt;Non-cuts are confusing&lt;/h3&gt;
-&lt;p&gt;The original example in the last section was this: &lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="nf"&gt;foo&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;B&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt; &lt;span class="p"&gt;:-&lt;/span&gt;
-    &lt;span class="s s-Atom"&gt;\+&lt;/span&gt; &lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="nv"&gt;B&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt;
-    &lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-    &lt;span class="nv"&gt;B&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mf"&gt;2.&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;&lt;code&gt;foo(1, 2)&lt;/code&gt; returns true, so you'd expect &lt;code&gt;f(A, B)&lt;/code&gt; to return &lt;code&gt;A=1, B=2&lt;/code&gt;. But it returns &lt;code&gt;false&lt;/code&gt;.  Whereas this works as expected.&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="nf"&gt;bar&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;B&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt; &lt;span class="p"&gt;:-&lt;/span&gt;
-    &lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-    &lt;span class="nv"&gt;B&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mi"&gt;2&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;
-    &lt;span class="s s-Atom"&gt;\+&lt;/span&gt; &lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="nv"&gt;B&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;I &lt;em&gt;thought&lt;/em&gt; this was because &lt;code&gt;\+&lt;/code&gt; was implemented with cuts, and the &lt;a href="https://www.amazon.com/Programming-Prolog-Using-ISO-Standard/dp/3540006788" target="_blank"&gt;Clocksin book&lt;/a&gt; suggests it's &lt;code&gt;call(P), !, fail&lt;/code&gt;, so this was my prime example about how cuts are confusing. But then I tried this:&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;member&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="mi"&gt;2&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="mi"&gt;3&lt;/span&gt;&lt;span class="p"&gt;]),&lt;/span&gt; &lt;span class="s s-Atom"&gt;\+&lt;/span&gt; &lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mi"&gt;2&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mf"&gt;3.&lt;/span&gt;
-&lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="mf"&gt;3.&lt;/span&gt; &lt;span class="c1"&gt;% wtf?&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;There's no way to get that behavior with cuts! I don't think &lt;code&gt;\+&lt;/code&gt; uses cuts at all! And now I have to figure out why 
-&lt;code&gt;foo(A, B)&lt;/code&gt; doesn't returns results. Is it &lt;a href="https://github.com/dtonhofer/prolog_notes/blob/master/other_notes/about_negation/floundering.md" target="_blank"&gt;floundering&lt;/a&gt;? Is it because &lt;code&gt;\+ P&lt;/code&gt; only succeeds if &lt;code&gt;P&lt;/code&gt; fails, and &lt;code&gt;A = B&lt;/code&gt; always succeeds? A closed-world assumption? Something else?&lt;sup id="fnref:dif"&gt;&lt;a class="footnote-ref" href="#fn:dif"&gt;1&lt;/a&gt;&lt;/sup&gt;&lt;/p&gt;
-&lt;h3&gt;Straying outside of default queries is confusing&lt;/h3&gt;
-&lt;p&gt;Say I have a program like this:&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n1&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n2&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n11&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n2&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n21&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n2&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n22&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n11&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n111&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="s s-Atom"&gt;n11&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n112&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-
-&lt;span class="nf"&gt;branch&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;)&lt;/span&gt; &lt;span class="p"&gt;:-&lt;/span&gt; &lt;span class="c1"&gt;% two children&lt;/span&gt;
-    &lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;C1&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt;
-    &lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;C2&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt;
-    &lt;span class="nv"&gt;C1&lt;/span&gt; &lt;span class="s s-Atom"&gt;@&amp;lt;&lt;/span&gt; &lt;span class="nv"&gt;C2&lt;/span&gt;&lt;span class="p"&gt;.&lt;/span&gt; &lt;span class="c1"&gt;% ordering&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;And I want to know all of the nodes that are parents of branches. The normal way to do this is with a query:&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="nf"&gt;branch&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-&lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="s s-Atom"&gt;n&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="s s-Atom"&gt;n2&lt;/span&gt;&lt;span class="p"&gt;;&lt;/span&gt; &lt;span class="c1"&gt;% show more...&lt;/span&gt;
-&lt;span class="nv"&gt;A&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="s s-Atom"&gt;n1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="s s-Atom"&gt;n11&lt;/span&gt;&lt;span class="p"&gt;.&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;This is interactively making me query for every result. That's usually not what I want, I know the result of my query is finite and I want all of the results at once, so I can count or farble or whatever them. It took a while to figure out that the proper solution is &lt;a href="https://www.swi-prolog.org/pldoc/man?predicate=bagof/3" target="_blank"&gt;&lt;code&gt;bagof(Template, Goal, Bag)&lt;/code&gt;&lt;/a&gt;, which will "Unify Bag with the alternatives of Template":&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;bagof&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="nf"&gt;branch&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;)),&lt;/span&gt; &lt;span class="nv"&gt;As&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-
-&lt;span class="nv"&gt;As&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s s-Atom"&gt;n1&lt;/span&gt;&lt;span class="p"&gt;],&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="s s-Atom"&gt;n11&lt;/span&gt;&lt;span class="p"&gt;;&lt;/span&gt;
-&lt;span class="nv"&gt;As&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s s-Atom"&gt;n&lt;/span&gt;&lt;span class="p"&gt;],&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="s s-Atom"&gt;n2&lt;/span&gt;&lt;span class="p"&gt;.&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;Wait crap that's still giving one result at a time, because &lt;code&gt;N&lt;/code&gt; is a free variable in &lt;code&gt;bagof&lt;/code&gt; so it backtracks over that. It surprises me but I guess it's good to have as an option. So how do I get all of the results at once?&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;bagof&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="s s-Atom"&gt;^&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nf"&gt;tree&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;A&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;),&lt;/span&gt; &lt;span class="nf"&gt;branch&lt;/span&gt;&lt;span class="p"&gt;(&lt;/span&gt;&lt;span class="nv"&gt;N&lt;/span&gt;&lt;span class="p"&gt;)),&lt;/span&gt; &lt;span class="nv"&gt;As&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-
-&lt;span class="nv"&gt;As&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="s s-Atom"&gt;n&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="s s-Atom"&gt;n1&lt;/span&gt;&lt;span class="p"&gt;]&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;The only difference is the &lt;code&gt;N^Goal&lt;/code&gt;, which tells &lt;code&gt;bagof&lt;/code&gt; to ignore and group the results of &lt;code&gt;N&lt;/code&gt;. As far as I can tell, this is the &lt;em&gt;only&lt;/em&gt; place the ISO standard uses &lt;code&gt;^&lt;/code&gt; to mean anything besides exponentiation. Supposedly it's the &lt;a href="https://sicstus.sics.se/sicstus/docs/latest4/html/sicstus.html/ref_002dall_002dsum.html" target="_blank"&gt;existential quantifier&lt;/a&gt;? In general whenever I try to stray outside simpler use-cases, especially if I try to do things non-interactively, I run into trouble.&lt;/p&gt;
-&lt;h3&gt;I have mixed feelings about symbol terms&lt;/h3&gt;
-&lt;p&gt;It took me a long time to realize the reason &lt;code&gt;bagof&lt;/code&gt;  "works" is because infix symbols are mapped to prefix compound terms, so that  &lt;code&gt;a^b&lt;/code&gt; is &lt;code&gt;^(a, b)&lt;/code&gt;, and then different predicates can decide to do different things with &lt;code&gt;^(a, b)&lt;/code&gt;.&lt;/p&gt;
-&lt;p&gt;This is also why you can't just write &lt;code&gt;A = B+1&lt;/code&gt;: that unifies &lt;code&gt;A&lt;/code&gt; with the &lt;em&gt;compound term&lt;/em&gt; &lt;code&gt;+(B, 1)&lt;/code&gt;. &lt;code&gt;A+1 = B+2&lt;/code&gt; is &lt;em&gt;false&lt;/em&gt;, as &lt;code&gt;1 \= 2&lt;/code&gt;. You have to write &lt;code&gt;A+1 is B+2&lt;/code&gt;, as &lt;code&gt;is&lt;/code&gt; is the operator that converts &lt;code&gt;+(B, 1)&lt;/code&gt; to a mathematical term.&lt;/p&gt;
-&lt;p&gt;(And &lt;em&gt;that&lt;/em&gt; fails because &lt;code&gt;is&lt;/code&gt; isn't fully bidirectional. The lhs &lt;em&gt;must&lt;/em&gt; be a single variable. You have to import &lt;code&gt;clpfd&lt;/code&gt; and write &lt;code&gt;A + 1 #= B + 2&lt;/code&gt;.)&lt;/p&gt;
-&lt;p&gt;I don't like this, but I'm a hypocrite for saying that because I appreciate the idea and don't mind custom symbols in other languages. I guess what annoys me is there's no official definition of what &lt;code&gt;^(a, b)&lt;/code&gt; is, it's purely a convention. ISO Prolog uses &lt;code&gt;-(a, b)&lt;/code&gt; (aka &lt;code&gt;a-b&lt;/code&gt;) as a convention to mean "pairs", and the only way to realize that is to see that an awful lot of standard modules use that convention. But you can use &lt;code&gt;-(a, b)&lt;/code&gt; to mean something else in your own code and nothing will warn you of the inconsistency.&lt;/p&gt;
-&lt;p&gt;Anyway I griped about pairs so I can gripe about &lt;code&gt;sort&lt;/code&gt;.&lt;/p&gt;
-&lt;h3&gt;go home sort, ur drunk&lt;/h3&gt;
-&lt;p&gt;This one's just a blunder:&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;&lt;span class="s s-Atom"&gt;?-&lt;/span&gt; &lt;span class="nf"&gt;sort&lt;/span&gt;&lt;span class="p"&gt;([&lt;/span&gt;&lt;span class="mi"&gt;3&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="mi"&gt;2&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt;&lt;span class="mi"&gt;3&lt;/span&gt;&lt;span class="p"&gt;],&lt;/span&gt; &lt;span class="nv"&gt;Out&lt;/span&gt;&lt;span class="p"&gt;).&lt;/span&gt;
-   &lt;span class="nv"&gt;Out&lt;/span&gt; &lt;span class="o"&gt;=&lt;/span&gt; &lt;span class="p"&gt;[&lt;/span&gt;&lt;span class="mi"&gt;1&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mi"&gt;2&lt;/span&gt;&lt;span class="p"&gt;,&lt;/span&gt; &lt;span class="mi"&gt;3&lt;/span&gt;&lt;span class="p"&gt;].&lt;/span&gt; &lt;span class="c1"&gt;% wat&lt;/span&gt;
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;According to an expert online this is because sort is supposed to return a sorted &lt;em&gt;set&lt;/em&gt;, not a sorted list. If you want to preserve duplicates you're supposed to lift all of the values into &lt;code&gt;-($key, $value)&lt;/code&gt; compound terms, then use &lt;a href="https://eu.swi-prolog.org/pldoc/doc_for?object=keysort/2" target="_blank"&gt;keysort&lt;/a&gt;, then extract the values. And, since there's no functions, this process takes at least three lines. This is also how you're supposed to sort by a custom predicate, like "the second value of a compound term". &lt;/p&gt;
-&lt;p&gt;(Most (but not all) distributions have a duplicate merge like &lt;a href="https://eu.swi-prolog.org/pldoc/doc_for?object=msort/2" target="_blank"&gt;msort&lt;/a&gt;. SWI-Prolog also has a &lt;a href="https://eu.swi-prolog.org/pldoc/doc_for?object=predsort/3" target="_blank"&gt;sort by key&lt;/a&gt; but it removes duplicates.)&lt;/p&gt;
-&lt;h3&gt;Please just let me end rules with a trailing comma instead of a period, I'm begging you&lt;/h3&gt;
-&lt;p&gt;I don't care if it makes fact parsing ambiguous, I just don't want "reorder two lines" to be a syntax error anymore&lt;/p&gt;
-&lt;hr/&gt;
-&lt;p&gt;I expect by this time tomorrow I'll have been Cunningham'd and there will be a 2000 word essay about how all of my gripes are either easily fixable by doing XYZ or how they are the best possible choice that Prolog could have made. I mean, even in writing this I found out some fixes to problems I had. Like I was going to gripe about how I can't run SWI-Prolog queries from the command line but, in doing do diligence finally &lt;em&gt;finally&lt;/em&gt; figured it out:&lt;/p&gt;
-&lt;div class="codehilite"&gt;&lt;pre&gt;&lt;span&gt;&lt;/span&gt;&lt;code&gt;swipl&lt;span class="w"&gt; &lt;/span&gt;-t&lt;span class="w"&gt; &lt;/span&gt;halt&lt;span class="w"&gt; &lt;/span&gt;-g&lt;span class="w"&gt; &lt;/span&gt;&lt;span class="s2"&gt;"bagof(X, Goal, Xs), print(Xs)"&lt;/span&gt;&lt;span class="w"&gt; &lt;/span&gt;./file.pl
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;
-&lt;p&gt;It's pretty clunky but still better than the old process of having to enter an interactive session every time I wanted to validate a script change.&lt;/p&gt;
-&lt;p&gt;(Also, answer set programming is pretty darn cool. Excited to write about it in the book!)&lt;/p&gt;
-&lt;div class="footnote"&gt;
-&lt;hr/&gt;
-&lt;ol&gt;
-&lt;li id="fn:dif"&gt;
-&lt;p&gt;A couple of people mentioned using &lt;a href="https://eu.swi-prolog.org/pldoc/doc_for?object=dif/2" target="_blank"&gt;dif/2&lt;/a&gt; instead of &lt;code&gt;\+ A = B&lt;/code&gt;. Dif is great but usually I hit the negation footgun with things like &lt;code&gt;\+ foo(A, B), bar(B, C), baz(A, C)&lt;/code&gt;, where &lt;code&gt;dif/2&lt;/code&gt; isn't applicable. &lt;a class="footnote-backref" href="#fnref:dif" title="Jump back to footnote 1 in the text"&gt;↩&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ol&gt;
-&lt;/div&gt;</description>
-      <guid isPermaLink="true">https://buttondown.com/hillelwayne/archive/my-gripes-with-prolog/</guid>
-      <pubDate>Wed, 14 Jan 2026 16:48:51 +0000</pubDate>
     </item>
   </channel>
 </rss>
