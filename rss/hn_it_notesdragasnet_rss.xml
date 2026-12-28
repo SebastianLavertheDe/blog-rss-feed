@@ -5,7 +5,48 @@
     <link>https://it-notes.dragas.net</link>
     <description>Scattered IT Notes - by Stefano Marinelli</description>
     <language>en</language>
-    <lastBuildDate>Mon, 28 Dec 2026 05:31:40 +0000</lastBuildDate>
+    <lastBuildDate>Mon, 28 Dec 2026 15:58:01 +0000</lastBuildDate>
+    <item>
+      <title>I Already Had tmux</title>
+      <link>https://it-notes.dragas.net/2026/12/28/i-already-had-tmux/</link>
+      <description>&lt;p&gt;&lt;img src="https://it-notes.dragas.net/featured/terminal_htop.webp" alt="A terminal screen showing htop"&gt;&lt;/p&gt;&lt;p&gt;When FreeBSD became my daily system, I used to leave KDE compiling at night. The laptop was about a metre from where I slept. I wrote about this in &lt;a href="/2024/10/03/i-solve-problems-eurobsdcon/"&gt;I Solve Problems&lt;/a&gt;, though I don't think I gave the fan enough credit. It was, in its own way, a notification system.&lt;/p&gt;
+&lt;p&gt;Nowadays the machine doing the compilation can be in another country, and the laptop on my desk is only how I get to it. I can close the lid, go and do something else, and come back to the same terminal. This is how I tend to use tmux: I give the session a name, detach, and attach again later. For a long time that was about all I needed, or thought I needed. Then there are the occasions when I don't actually want to go back into the terminal. I just want to see what happened while I was away, preferably without finding out by typing into it. And I already had tmux.&lt;/p&gt;
+&lt;h2&gt;A window for the build&lt;/h2&gt;
+&lt;p&gt;Suppose I'm in the source directory on the build machine. I can give the session and its first window names that tell me something when I see them later. Here I've used &lt;code&gt;build&lt;/code&gt; for the session and &lt;code&gt;compile&lt;/code&gt; for the window. They're not terribly original names, but they are more useful to me than three sessions called 0, 1 and 2, especially when I was the one who opened them and still can't remember which is which.&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;tmux new-session -d -s build -n compile -c &amp;quot;$PWD&amp;quot;
+tmux set-option -w -t build:compile remain-on-exit on
+tmux respawn-pane -k -t build:compile.0 -c &amp;quot;$PWD&amp;quot; make
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;The first command starts an ordinary shell in a detached session. I set &lt;code&gt;remain-on-exit&lt;/code&gt; before starting the build, then replace that shell with &lt;code&gt;make&lt;/code&gt;. The &lt;code&gt;-k&lt;/code&gt; really does kill whatever was in the pane, which is fine for the empty shell I just made. It is not something I'd run against an old pane just to see what happens. This example also assumes the normal pane numbering, starting at zero; if your configuration says otherwise, &lt;code&gt;tmux list-panes -t build:compile&lt;/code&gt; will show you the number.&lt;/p&gt;
+&lt;p&gt;After a while, from another shell on the same machine and as the same user:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;tmux capture-pane -p -t build:compile.0 -S -80
+tmux display-message -p -t build:compile.0 \
+    'exited=#{pane_dead} status=#{pane_dead_status} signal=#{pane_dead_signal}'
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;The first command prints the pane, starting up to eighty lines back in its history. It doesn't send a keystroke or require me to attach. The second tells me whether the process in the pane has exited and, when there is an exit status, what it was. If &lt;code&gt;exited=1&lt;/code&gt; but &lt;code&gt;status&lt;/code&gt; is empty, look at &lt;code&gt;signal&lt;/code&gt;. A process killed with SIGKILL, for example, has no normal exit status. On my tmux 3.8 the signal is shown as &lt;code&gt;kill&lt;/code&gt;; elsewhere you may see the number, &lt;code&gt;9&lt;/code&gt;. It doesn't tell me who or what killed the process, though.&lt;/p&gt;
+&lt;p&gt;I started &lt;code&gt;make&lt;/code&gt; directly for a reason: if I run it at a shell prompt instead, a failed build returns me to the shell, and the pane itself is still very much alive. The blank space after the last compiler message is not an exit status, though it can be quite persuasive at half past eleven.&lt;/p&gt;
+&lt;h2&gt;Keep the next bit&lt;/h2&gt;
+&lt;p&gt;Sometimes the process is still going and I realise I should have saved its output. I can copy what is left in the pane history with &lt;code&gt;capture-pane&lt;/code&gt;, but for the rest I can start a pipe:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;tmux pipe-pane -t build:compile.0 'umask 077; cat &amp;gt;&amp;gt; ~/compile.log'
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;The file is on the build machine, not on the laptop where I happen to be sitting. This records new terminal output from that point, including any escape sequences the program writes; it doesn't go back and fetch the lines that were already on the screen. If the command is still going and I've collected enough, &lt;code&gt;tmux pipe-pane -t build:compile.0&lt;/code&gt; closes the pipe. I use a fresh filename when I want a separate log for a run, and if I need a complete record I arrange the logging before I start. tmux can't find the beginning of a build I didn't ask it to keep.&lt;/p&gt;
+&lt;h2&gt;What if I open another terminal?&lt;/h2&gt;
+&lt;p&gt;I used to find this rather annoying. If I attach to the same session twice and change windows in one client, the other client changes with it. Sometimes that is exactly what I want. Sometimes I want to leave the compilation on the large screen and look at notes from the smaller one. In that case I can make another session in the same group:&lt;/p&gt;
+&lt;pre class="highlight"&gt;&lt;code class="language-sh"&gt;tmux new-window -d -t build -n notes
+tmux new-session -d -s build-view -t build
+tmux select-window -t build:compile
+tmux select-window -t build-view:notes
+&lt;/code&gt;&lt;/pre&gt;
+
+&lt;p&gt;I can attach to &lt;code&gt;build&lt;/code&gt; from one terminal and to &lt;code&gt;build-view&lt;/code&gt; from the other. The windows are shared, so the build is the very same process, and closing a shared window closes it for both. The current window is chosen separately in each session. I can leave the build where I can see it without having to leave both terminals there.&lt;/p&gt;
+&lt;p&gt;When I've finished, &lt;code&gt;tmux kill-session -t build&lt;/code&gt; closes the session. If there are no other sessions linked to its windows, that also gets rid of the pane I kept with &lt;code&gt;remain-on-exit&lt;/code&gt;. If &lt;code&gt;build-view&lt;/code&gt; still exists, the shared windows remain there and any running build continues. I can close that session with &lt;code&gt;tmux kill-session -t build-view&lt;/code&gt; when I no longer need it. I only close the last session when the build is done.&lt;/p&gt;
+&lt;p&gt;There's more in &lt;a href="https://man.openbsd.org/tmux.1"&gt;the OpenBSD tmux manual&lt;/a&gt;, although &lt;code&gt;man tmux&lt;/code&gt; on your own machine is the one to read for your installed version. These are the bits I'd miss first. A detached session still depends on the remote machine and its tmux server staying up; it isn't a service supervisor, and it won't save the scrollback across a reboot. I still like leaving a machine compiling something overnight because I want to know whether it works. I'm glad the machine no longer has to be a metre from the bed.&lt;/p&gt;</description>
+      <guid isPermaLink="true">https://it-notes.dragas.net/2026/12/28/i-already-had-tmux/</guid>
+      <pubDate>Mon, 28 Dec 2026 09:15:00 +0100</pubDate>
+    </item>
     <item>
       <title>The NetBSD Underneath: Xen, NVMM and ZFS</title>
       <link>https://it-notes.dragas.net/2026/12/21/the-netbsd-underneath/</link>
@@ -3147,63 +3188,6 @@ A clear pattern emerged on both testbeds: the Ubuntu userland consistently deliv
 &lt;p&gt;But one thing is certain: thanks to this deep dive, the path forward is much clearer, and it's paved by bhyve.&lt;/p&gt;</description>
       <guid isPermaLink="true">https://it-notes.dragas.net/2025/09/19/freebsd-vs-smartos-whos-faster-for-jails-zones-bhyve/</guid>
       <pubDate>Fri, 19 Sep 2025 10:50:00 +0200</pubDate>
-    </item>
-    <item>
-      <title>Introducing the illumos Cafe: Another Cozy Corner for OS Diversity</title>
-      <link>https://it-notes.dragas.net/2025/08/18/introducing-the-illumos-cafe/</link>
-      <description>&lt;p&gt;&lt;img src="https://illumos.cafe/illumos_cafe.webp" alt="illumos Cafe logo - a coffee cup with an illumos logo"&gt;&lt;/p&gt;&lt;h3&gt;&lt;strong&gt;Introducing the illumos Cafe: Another Cozy Corner for OS Diversity&lt;/strong&gt;&lt;/h3&gt;
-&lt;h4&gt;From the BSD Cafe to illumos Cafe&lt;/h4&gt;
-&lt;p&gt;The idea for this new project was born from the success of the BSD Cafe, an initiative I introduced to the world in July 2023, which received an incredibly positive response. Far more than I ever anticipated. The BSD community already had its well-established hubs: in the Fediverse, places like &lt;a href="https://bsd.network"&gt;bsd.network&lt;/a&gt;, &lt;a href="https://exquisite.social"&gt;exquisite.social&lt;/a&gt;, and others were already thriving, not to mention all the forums, channels, and Reddit communities.&lt;/p&gt;
-&lt;p&gt;But in my vision, something was still missing: a hub of services with a positive spirit, built exclusively with open-source tools, where people could come to share, learn, and experience technology with a positive mindset. The BSD Cafe is therefore not just an instance, but a true Cafe - &lt;a href="https://events.eurobsdcon.org/2025/talk/PJJLFV/"&gt;I’ll be speaking more about the BSD Cafe in detail at the next EuroBSDCon&lt;/a&gt;.&lt;/p&gt;
-&lt;h4&gt;Why Another Cafe?&lt;/h4&gt;
-&lt;p&gt;In a world increasingly dominated by centralized services under the control (or lack thereof) of the usual big players, it has become essential to create free, independent communities, devoid of the algorithmic and commercial controls that influence our overall experience. From day one, the BSD Cafe has embodied this spirit.&lt;/p&gt;
-&lt;p&gt;Linux is a good kernel, and there are excellent distributions based on it (some using the GNU userland, others only partially, like Alpine Linux), but it cannot and should not become a monoculture. The alternatives are extremely capable, and for many use cases - in my opinion and experience - they are even more suitable. &lt;a href="https://it-notes.dragas.net/2024/10/03/i-solve-problems-eurobsdcon/"&gt;BSD systems have served me exceptionally well for over 20 years&lt;/a&gt;, providing stability and security. At the same time, many other operating systems are renowned for their robustness, reliability, and the quality of their design and implementation.&lt;/p&gt;
-&lt;h4&gt;Why illumos?&lt;/h4&gt;
-&lt;p&gt;&lt;a href="https://illumos.org"&gt;illumos&lt;/a&gt; is one of them. As the open-source descendant of OpenSolaris, it is an operating system known for its enterprise-grade stability and innovative technologies like ZFS, DTrace, and "zones". It was born from the solid foundations of Solaris and has evolved over time while remaining true to many of its core principles. I have always seen illumos and its distributions as kindred spirits to the BSDs, despite their differences. The philosophy is one of evolution without revolution, of guaranteeing long-term continuity and reliability rather than chasing the latest hype. This is precisely why, for some time now (and thanks in part to the &lt;a href="https://www.tumfatig.net/tags/illumos/"&gt;inspiring posts by Joel Carnat&lt;/a&gt;, which further sparked my curiosity), I have been running &lt;a href="https://omnios.org"&gt;OmniOS&lt;/a&gt; and &lt;a href="https://smartos.org"&gt;SmartOS&lt;/a&gt; alongside my BSD-based setups for certain workloads.&lt;/p&gt;
-&lt;p&gt;However, there is very little information online about services running on them. So, a few months ago, I began to consider a new project: &lt;a href="http://illumos.cafe"&gt;the illumos Cafe&lt;/a&gt;.&lt;/p&gt;
-&lt;h4&gt;The illumos Cafe Project&lt;/h4&gt;
-&lt;p&gt;The illumos Cafe is a project similar to the &lt;a href="https://bsd.cafe"&gt;BSD Cafe&lt;/a&gt; (though perhaps less complex, at least initially). It shares the same spirit of positivity and inclusivity and aims to provide services running on illumos-based operating systems to demonstrate that there are no reasons not to use them. Just like with the BSD Cafe, diversifying the operating systems we use - even while using the same platforms - is fundamental to improving the reliability and resilience of the Internet. The Internet was born as a decentralized network, but for most people, it has sadly become just a tool to access the services of big players.&lt;/p&gt;
-&lt;h4&gt;Community and Philosophy&lt;/h4&gt;
-&lt;p&gt;But we want to connect. We want relationships with people, between people. We don't want algorithms. We don't want our data to be monetized by "us and our 65535 partners". We want a network that serves us, an OS that serves us - not an OS that just serves as a vehicle to store our data in "someone else's house". The illumos Cafe, therefore, aims to be a home for anyone interested in developing, using, or who is simply curious about illumos-based operating systems.&lt;/p&gt;
-&lt;h4&gt;Technical Setup&lt;/h4&gt;
-&lt;p&gt;&lt;a href="https://wiki.bsd.cafe/bsdcafe-technical-details"&gt;As with the BSD Cafe&lt;/a&gt;, the entire setup will be documented. For now, it is very simple: there is a VM (running on FreeBSD and bhyve, on hardware I manage) where I have installed SmartOS. The physical host also runs the reverse proxy (in a jail). Inside the SmartOS VM, there are a series of zones:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Zone 1: nginx&lt;/strong&gt; (Web Server) - Currently serving &lt;a href="https://illumos.cafe"&gt;the project's homepage&lt;/a&gt;.&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Zone 2: Mastodon&lt;/strong&gt; (Social) - Hosting the Mastodon instance and its dependencies at &lt;a href="https://mastodon.illumos.cafe"&gt;https://mastodon.illumos.cafe&lt;/a&gt;.&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Zone 3: PostgreSQL&lt;/strong&gt; (Database) - The Mastodon database, on a dedicated zone.&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Zone 4: Redis&lt;/strong&gt; (Cache) - The Mastodon cache, on a dedicated zone.&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Zone 5: snac&lt;/strong&gt; (LX Zone) - Currently in an LX zone (Alpine) as I ran into some issues getting it to work in a native zone. It will be moved to a native zone as soon as I resolve them. It's serving the snac instance at &lt;a href="https://snac.illumos.cafe"&gt;https://snac.illumos.cafe&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;Media files are stored on an external physical server (running FreeBSD, the same one as the BSD Cafe, but in a dedicated jail) with &lt;a href="https://github.com/seaweedfs/seaweedfs"&gt;SeaweedFS&lt;/a&gt;. I was able to compile and run SeaweedFS on illumos without any problems, but at the moment, I don't have a host with enough storage space for the media.&lt;/p&gt;
-&lt;h4&gt;Available Services&lt;/h4&gt;
-&lt;p&gt;More services will arrive over time. For now, two gateways to the Fediverse are already available:&lt;/p&gt;
-&lt;ul&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;Mastodon&lt;/strong&gt; - &lt;a href="https://mastodon.illumos.cafe"&gt;https://mastodon.illumos.cafe&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;li&gt;
-&lt;p&gt;&lt;strong&gt;snac&lt;/strong&gt; - &lt;a href="https://snac.illumos.cafe"&gt;https://snac.illumos.cafe&lt;/a&gt;&lt;/p&gt;
-&lt;/li&gt;
-&lt;/ul&gt;
-&lt;p&gt;Both instances share the same rules as the BSD Cafe. Positivity. Supporters, not haters. I want them to be places of enjoyment, not venting. Of friendship, not hate.&lt;/p&gt;
-&lt;h4&gt;Registrations and Logo&lt;/h4&gt;
-&lt;p&gt;Registrations for the Mastodon instance are now open, and the available themes are the default ones plus &lt;a href="https://github.com/nileane/TangerineUI-for-Mastodon"&gt;the colorful TangerineUI&lt;/a&gt; - whose orange hue echoes the illumos logo.&lt;/p&gt;
-&lt;p&gt;The project's logo was not generated by an AI. I made it myself by hastily sticking the illumos SVG onto a coffee cup. Basic, perhaps. But authentic.&lt;/p&gt;
-&lt;h4&gt;Looking Ahead&lt;/h4&gt;
-&lt;p&gt;The BSD Cafe will, of course, remain my primary home. But I want to bring illumos into the Fediverse and provide a home for anyone who wishes to share their interest in this excellent OS.&lt;/p&gt;
-&lt;p&gt;I will document the entire process, just &lt;a href="https://it-notes.dragas.net/2022/11/23/installing-mastodon-on-a-freebsd-jail/"&gt;as I did with Mastodon on FreeBSD&lt;/a&gt;, as it is a bit more intricate. Because in my dreams, I see Fediverse statistics showing instances spread fairly evenly across the major open-source operating systems. Because relying on a single OS, even if it's open-source, and ceasing to support the others is also a single point of failure.&lt;/p&gt;</description>
-      <guid isPermaLink="true">https://it-notes.dragas.net/2025/08/18/introducing-the-illumos-cafe/</guid>
-      <pubDate>Mon, 18 Aug 2025 09:04:00 +0200</pubDate>
     </item>
   </channel>
 </rss>
