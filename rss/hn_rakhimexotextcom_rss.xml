@@ -6,7 +6,46 @@
     <description>&lt;p&gt;Hi, my name is Rakhim. I&amp;#39;m a software engineer in quantum computing. I&amp;#39;m building &lt;a href="https://exotext.com/"&gt;Exotext.com&lt;/a&gt; and &lt;a href="https://minifeed.net/"&gt;Minifeed.net&lt;/a&gt;. Reach me on &lt;a href="https://bsky.app/profile/rakhim.org"&gt;Bluesky&lt;/a&gt; or &lt;a href="https://mastodon.online/@rakhim"&gt;Mastodon&lt;/a&gt;.&lt;/p&gt;
 </description>
     <language>en</language>
-    <lastBuildDate>Tue, 29 Dec 2026 07:59:36 +0000</lastBuildDate>
+    <lastBuildDate>Tue, 29 Dec 2026 16:26:21 +0000</lastBuildDate>
+    <item>
+      <title>Simple VM isolation for agents on macOS</title>
+      <link>https://rakhim.exotext.com/simple-vm-isolation-for-agents-on-macos</link>
+      <description>&lt;p&gt;I don&amp;#39;t want ai agents anywhere near my SSH keys, personal files and everything else on my Mac. Looking around, people suggest various solutions like:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;separate dev machine, local or in the cloud&lt;/li&gt;
+&lt;li&gt;full VM&lt;/li&gt;
+&lt;li&gt;docker sandboxes&lt;/li&gt;
+&lt;li&gt;trusting &amp;quot;auto&amp;quot; permissions&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;I just wanted something lightweight and ephemeral, so I settled on using &lt;a href="https://orbstack.dev/"&gt;OrbStack&lt;/a&gt; VMs.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="hljs language-sh"&gt;orb create --isolated --mount ~/code ubuntu agent-box
+&lt;/code&gt;&lt;/pre&gt;&lt;p&gt;This gives you a Linux VM that sees only &lt;code&gt;~/code&lt;/code&gt;. I installed Claude Code, Codex and T3 Code inside, copied my git config, and thought I was done. There are problems though:&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The VM could reach my Mac&amp;#39;s localhost.&lt;/strong&gt; An isolated machine can still connect to servers on the Mac through &lt;code&gt;host.orb.internal&lt;/code&gt;, including those that listen only on &lt;code&gt;localhost&lt;/code&gt;. Every dev server, debugger and menu bar app with a local port can be reached. OrbStack documents this, but I didn&amp;#39;t expect it from something called &amp;quot;isolated&amp;quot;. The fix is one more flag: &lt;code&gt;--isolate-network&lt;/code&gt;. The internet still works.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;The VM could change code that my Mac runs.&lt;/strong&gt; For simplicity, I mounted &lt;code&gt;~/code&lt;/code&gt; directly, so now an agent in the VM could edit something that my Mac host would run on the host (potentially). For example, git hooks, claude code hooks, whatever. No good way around it other than not mounting the directory and instead treating the VM as fully independent file system and clone git repos inside. For now I am mounting and taking this risk. I don&amp;#39;t want to think about distributed systems.&lt;/p&gt;
+&lt;p&gt;I didn&amp;#39;t want to do the setup by hand again, so now there is a script: &lt;a href="https://github.com/freetonik/orbcage"&gt;orbcage&lt;/a&gt;.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="hljs language-sh"&gt;git &lt;span class="hljs-built_in"&gt;clone&lt;/span&gt; https://github.com/freetonik/orbcage
+&lt;span class="hljs-built_in"&gt;cd&lt;/span&gt; orbcage
+./orbcage up
+&lt;/code&gt;&lt;/pre&gt;&lt;p&gt;It asks a few questions, then creates an isolated VM and installs the tools you picked, from: Claude Code, Codex, Antigravity CLI, Pi, T3 Code, &lt;code&gt;gh&lt;/code&gt;. It takes about two minutes. There are three more commands:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;login&lt;/code&gt; signs you in to each service, now or later (via browser)&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;doctor&lt;/code&gt; checks that the isolation works, for example by trying to reach a real port on your Mac&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;teardown&lt;/code&gt; shows unpushed work, then deletes the VM&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;To get a shell, run &lt;code&gt;ssh NAME@orb&lt;/code&gt;. Apps that support remote SSH hosts can use the same address, so the interface stays on the Mac while the agents work in the VM.&lt;/p&gt;
+&lt;p&gt;If you choose to install T3 code inside, the script will create a systemd user service, so the T3 instance will survive VM restarts.&lt;/p&gt;
+&lt;p&gt;Few caveats:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Network isolation works both ways: Mac can&amp;#39;t open the VM&amp;#39;s dev servers directly. Use a tunnel: &lt;code&gt;ssh -N -L 3000:localhost:3000 NAME@orb&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;codex login&lt;/code&gt; expects the browser to come back to &lt;code&gt;localhost:1455&lt;/code&gt;, so it needs a tunnel too. The script opens one. The device code login doesn&amp;#39;t need it, but some ChatGPT workspaces don&amp;#39;t allow device codes.&lt;/li&gt;
+&lt;li&gt;OrbStack&amp;#39;s &lt;code&gt;Include&lt;/code&gt; line in &lt;code&gt;~/.ssh/config&lt;/code&gt; must stay above all &lt;code&gt;Host&lt;/code&gt; blocks.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;hr&gt;
+&lt;p&gt;All OrbStack machines share one kernel, and OrbStack itself says they are not a full security boundary. Agents can still read any token you give them, and they can send data to the internet. Give them a GitHub token limited to a few repos, and protect your main branches.&lt;/p&gt;
+</description>
+      <guid isPermaLink="true">https://rakhim.exotext.com/simple-vm-isolation-for-agents-on-macos</guid>
+      <pubDate>Tue, 29 Dec 2026 00:00:00 +0000</pubDate>
+    </item>
     <item>
       <title>Are vibe-coded games making me a substance dualist?</title>
       <link>https://rakhim.exotext.com/are-vibe-coded-games-making-me-a-substance-dualist</link>
